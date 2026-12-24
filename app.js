@@ -721,6 +721,14 @@
 
     grid.querySelectorAll('[data-seat]').forEach((tile) => {
       tile.addEventListener('click', () => openSeatModal(Number(tile.dataset.seat)));
+      const alignTip = () => {
+        const containerRect = grid.getBoundingClientRect();
+        const tileRect = tile.getBoundingClientRect();
+        tile.classList.toggle('tip-left', tileRect.left - containerRect.left < 90);
+        tile.classList.toggle('tip-right', containerRect.right - tileRect.right < 90);
+      };
+      tile.addEventListener('mouseenter', alignTip);
+      tile.addEventListener('focus', alignTip);
     });
   }
 

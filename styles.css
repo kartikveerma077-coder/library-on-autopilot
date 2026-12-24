@@ -1174,6 +1174,27 @@ a {
   transform: translate(-50%, 0);
 }
 
+.seat-tile.tip-left .seat-tooltip {
+  left: 0;
+  transform: translate(0, 6px);
+}
+
+.seat-tile.tip-left:hover .seat-tooltip,
+.seat-tile.tip-left:focus-visible .seat-tooltip {
+  transform: translate(0, 0);
+}
+
+.seat-tile.tip-right .seat-tooltip {
+  left: auto;
+  right: 0;
+  transform: translate(0, 6px);
+}
+
+.seat-tile.tip-right:hover .seat-tooltip,
+.seat-tile.tip-right:focus-visible .seat-tooltip {
+  transform: translate(0, 0);
+}
+
 /* Pro-Rata Calculator */
 .calc-wrap {
   max-width: 680px;
