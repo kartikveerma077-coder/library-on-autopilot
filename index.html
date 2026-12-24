@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Library On Autopilot — Enterprise SaaS</title>
+  <meta name="description" content="Multi-tenant study library management dashboard with live seat maps, pro-rata fee calculator, WhatsApp fee reminders, digital receipts, expenses, profit analytics, and CSV/JSON backups." />
+  <meta property="og:title" content="Library On Autopilot — Enterprise SaaS" />
+  <meta property="og:description" content="Automate study library seat allocations, fee collection, WhatsApp reminders, digital receipts, and profit tracking." />
+  <meta property="og:type" content="website" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Authentication Gate -->
+  <section id="authGate" class="auth-gate" aria-label="Authentication">
+    <div class="glass-panel auth-card">
+      <header class="auth-header">
+        <div class="auth-brand" id="authBrandTrigger" title="Library On Autopilot">
+          <div class="brand-icon brand-gradient" aria-hidden="true">
+            <i class="fa-solid fa-book-open-reader"></i>
+          </div>
+          <div>
+            <h1 class="auth-title">Library On Autopilot</h1>
+            <p class="auth-subtitle" data-i18n="brandSubtitle">Permanent Multi-Tenant SaaS Dashboard</p>
+          </div>
+        </div>
+        <div class="lang-pill" role="group" aria-label="Language selector">
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-lang="hi">हिं</button>
+          <button type="button" class="lang-btn active" data-lang="hinglish">Hinglish</button>
+        </div>
+      </header>
+
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button type="button" id="tabSignIn" class="auth-tab active" role="tab" aria-selected="true" data-i18n="tabSignIn">Sign In</button>
+        <button type="button" id="tabSignUp" class="auth-tab" role="tab" aria-selected="false" data-i18n="tabSignUp">Naya Account Banao</button>
+      </div>
+
+      <div id="authErrorBox" class="alert-error hidden" role="alert">
+        <i class="fa-solid fa-circle-exclamation"></i>
+        <span id="authErrorText"></span>
+      </div>
+
+      <!-- Sign In Form -->
+      <form id="signInForm" class="auth-form" autocomplete="on">
+        <div class="field">
+          <label class="field-label" for="signInIdentifier" data-i18n="labelLoginId">Mobile Number ya Email</label>
+          <input id="signInIdentifier" class="input" type="text" placeholder="9876543210 or owner@library.com" required autocomplete="username" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="signInPassword" data-i18n="labelPassword">Password</label>
+          <input id="signInPassword" class="input" type="password" placeholder="••••••••" required autocomplete="current-password" />
+        </div>
+        <label class="checkbox-row">
+          <input id="rememberMe" type="checkbox" checked />
+          <span data-i18n="labelRemember">Is device par signed in rakho</span>
+        </label>
+        <button type="submit" id="btnSignInSubmit" class="btn btn-brand btn-lg btn-block" data-i18n="btnSignIn">Library Mein Sign In Karo</button>
+        <div class="auth-demo-row">
+          <button type="button" id="btnTryDemo" class="auth-demo-link" data-i18n="btnDemo">Demo Library Try Karo →</button>
+        </div>
+      </form>
+
+      <!-- Sign Up Form -->
+      <form id="signUpForm" class="auth-form hidden" autocomplete="on">
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="signUpLibName" data-i18n="labelLibName">Library Ka Naam</label>
+            <input id="signUpLibName" class="input" type="text" placeholder="e.g. Udaan Study Hub" required />
+          </div>
+          <div class="field">
+            <label class="field-label" for="signUpOwnerName" data-i18n="labelOwnerName">Owner Ka Naam</label>
+            <input id="signUpOwnerName" class="input" type="text" placeholder="e.g. Vikram Singh" required />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="signUpIdentifier" data-i18n="labelLoginId">Mobile Number ya Email</label>
+            <input id="signUpIdentifier" class="input" type="text" placeholder="9876543210" required />
+          </div>
+          <div class="field">
+            <label class="field-label" for="signUpSeats" data-i18n="labelSeats">Total Seats (1-500)</label>
+            <input id="signUpSeats" class="input" type="number" min="1" max="500" value="60" required />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label" for="signUpPassword" data-i18n="labelNewPass">Password (min 6 chars)</label>
+          <input id="signUpPassword" class="input" type="password" minlength="6" placeholder="Create strong password" required autocomplete="new-password" />
+        </div>
+        <button type="submit" id="btnSignUpSubmit" class="btn btn-emerald btn-lg btn-block" data-i18n="btnRegister">Permanent Account Register Karo</button>
+      </form>
+
+      <footer class="auth-footer">
+        <span id="authFooterTrigger">
+          <i class="fa-solid fa-shield-halved" style="color: var(--blue-600); margin-right: 5px;"></i>
+          <span data-i18n="securityFooter">Salted SHA-256 security • Isolated tenant data</span>
+        </span>
+        <span>v4.0</span>
+      </footer>
+    </div>
+  </section>
+
+  <!-- Authenticated SaaS Workspace -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- Mobile Header -->
+    <header class="mobile-header">
+      <div class="mobile-brand">
+        <div class="brand-icon sm brand-gradient" aria-hidden="true">
+          <i class="fa-solid fa-book-open-reader"></i>
+        </div>
+        <div style="min-width:0;">
+          <div id="mobileLibName" class="mobile-lib-title">Library On Autopilot</div>
+          <span class="mobile-badge">AUTOPILOT</span>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button type="button" id="mobileLangCycle" class="btn btn-soft-blue btn-xs">HING</button>
+        <button type="button" id="mobileMenuBtn" class="btn btn-brand btn-xs" aria-label="Open menu">
+          <i class="fa-solid fa-bars"></i>
+        </button>
+      </div>
+    </header>
+
+    <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+
+    <!-- Sidebar -->
+    <aside id="sidebar" class="glass-panel sidebar" aria-label="Main navigation">
+      <div class="sidebar-profile" id="sidebarBrandTrigger">
+        <img id="sidebarDp" class="avatar-img" alt="Library avatar" src="" />
+        <div style="min-width:0;">
+          <div id="sidebarLibName" class="sidebar-lib-name">Library</div>
+          <div id="sidebarOwnerName" class="sidebar-owner-name">Owner</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" role="tablist" aria-orientation="vertical">
+        <button type="button" class="nav-item active" data-view="overview" id="navOverview">
+          <i class="fa-solid fa-chart-pie"></i>
+          <span data-i18n="navOverview">Overview &amp; Profit</span>
+        </button>
+        <button type="button" class="nav-item" data-view="seats" id="navSeats">
+          <i class="fa-solid fa-chair"></i>
+          <span data-i18n="navSeats">Live Seat Map</span>
+        </button>
+        <button type="button" class="nav-item" data-view="calculator" id="navCalculator">
+          <i class="fa-solid fa-calculator"></i>
+          <span data-i18n="navCalculator">Pro-Rata Calculator</span>
+        </button>
+        <button type="button" class="nav-item" data-view="whatsapp" id="navWhatsapp">
+          <i class="fa-brands fa-whatsapp" style="color: var(--emerald-600);"></i>
+          <span data-i18n="navWhatsapp">Fee Due &amp; WhatsApp</span>
+          <span id="dueBadge" class="nav-badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="broadcast" id="navBroadcast">
+          <i class="fa-solid fa-bullhorn" style="color: var(--blue-600);"></i>
+          <span data-i18n="navBroadcast">Broadcast Hub</span>
+        </button>
+        <button type="button" class="nav-item" data-view="registry" id="navRegistry">
+          <i class="fa-solid fa-users" style="color: var(--sky-600);"></i>
+          <span data-i18n="navRegistry">Student Registry</span>
+        </button>
+        <button type="button" class="nav-item" data-view="settings" id="navSettings">
+          <i class="fa-solid fa-sliders" style="color: var(--indigo-600);"></i>
+          <span data-i18n="navSettings">Branding &amp; Security</span>
+        </button>
+        <button type="button" class="nav-item" data-view="audit" id="navAudit">
+          <i class="fa-solid fa-clock-rotate-left" style="color: var(--text-muted);"></i>
+          <span data-i18n="navAudit">Audit &amp; Backup</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="subPill" class="sub-pill">
+          <span class="sub-pill-label">
+            <span class="sub-pill-dot"></span>
+            <span id="subStatusText">ACTIVE</span>
+          </span>
+          <span id="subExpiryText">2027-01-23</span>
+        </div>
+        <button type="button" id="btnSignOut" class="btn btn-dark btn-block">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          <span data-i18n="btnSignOut">Sign Out</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <!-- Desktop Sticky Top Bar -->
+      <header class="topbar">
+        <div class="search-wrap">
+          <i class="fa-solid fa-magnifying-glass"></i>
+          <input id="searchInput" class="input" type="search" data-i18n-placeholder="searchPlaceholder" placeholder="Student, seat #, phone search karo..." />
+        </div>
+        <div class="topbar-actions">
+          <div class="lang-pill" role="group" aria-label="Language selector">
+            <button type="button" class="lang-btn" data-lang="en">EN</button>
+            <button type="button" class="lang-btn" data-lang="hi">हिं</button>
+            <button type="button" class="lang-btn active" data-lang="hinglish">Hinglish</button>
+          </div>
+          <button type="button" id="btnQuickCheckIn" class="btn btn-brand">
+            <i class="fa-solid fa-plus"></i>
+            <span data-i18n="btnQuickCheckIn">Quick Check-In</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- 1. Overview & Profit -->
+        <section id="view-overview" class="view-section">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="navOverview">Overview &amp; Profit</h2>
+              <p id="overviewSubtitle" class="view-subtitle">Real-time collection, expenses, profit &amp; seat utilization</p>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="glass-panel glass-panel-hover kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label" data-i18n="kpiRevenue">Total Revenue</span>
+                <span class="kpi-icon blue"><i class="fa-solid fa-indian-rupee-sign"></i></span>
+              </div>
+              <div id="kpiRevenueVal" class="kpi-value blue">₹0</div>
+              <div id="kpiRevenueSub" class="kpi-sub">Paid: ₹0</div>
+            </article>
+
+            <article class="glass-panel glass-panel-hover kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label" data-i18n="kpiExpenses">Monthly Kharche</span>
+                <span class="kpi-icon amber"><i class="fa-solid fa-wallet"></i></span>
+              </div>
+              <div id="kpiExpensesVal" class="kpi-value amber">₹0</div>
+              <div class="kpi-sub">Rent • WiFi • Bijli • Custom</div>
+            </article>
+
+            <article class="glass-panel glass-panel-hover kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label" data-i18n="kpiProfit">Net Profit</span>
+                <span class="kpi-icon emerald"><i class="fa-solid fa-arrow-trend-up"></i></span>
+              </div>
+              <div id="kpiProfitVal" class="kpi-value emerald">₹0</div>
+              <div id="kpiProfitSub" class="kpi-sub">Due: ₹0</div>
+            </article>
+
+            <article class="glass-panel glass-panel-hover kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label" data-i18n="kpiOccupancy">Occupancy &amp; Rate</span>
+                <span class="kpi-icon indigo"><i class="fa-solid fa-chair"></i></span>
+              </div>
+              <div id="kpiOccVal" class="kpi-value">0/0</div>
+              <div id="kpiOccSub" class="kpi-sub">Collection: 0%</div>
+            </article>
+          </div>
+
+          <div class="overview-grid">
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-chart-column" style="color: var(--blue-600);"></i>
+                  <span data-i18n="chartTitle">Revenue vs Expenses vs Net Profit</span>
+                </h3>
+                <div class="chart-legend">
+                  <span class="legend-dot"><span style="background:#2563eb;"></span>Revenue</span>
+                  <span class="legend-dot"><span style="background:#f59e0b;"></span>Expenses</span>
+                  <span class="legend-dot"><span style="background:#059669;"></span>Profit</span>
+                </div>
+              </div>
+              <div class="canvas-box">
+                <canvas id="profitCanvas" aria-label="Revenue versus Expenses versus Net Profit bar chart"></canvas>
+              </div>
+            </article>
+
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-receipt" style="color: var(--amber-600);"></i>
+                  <span data-i18n="expensesTitle">Kharche Edit Karo</span>
+                </h3>
+              </div>
+              <div class="expense-stack">
+                <div class="field">
+                  <label class="field-label" for="expRent" data-i18n="expRent">Rent (₹)</label>
+                  <input id="expRent" class="input" type="number" min="0" value="0" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="expWifi" data-i18n="expWifi">WiFi (₹)</label>
+                  <input id="expWifi" class="input" type="number" min="0" value="0" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="expElectricity" data-i18n="expElec">Bijli / Electricity (₹)</label>
+                  <input id="expElectricity" class="input" type="number" min="0" value="0" />
+                </div>
+
+                <div id="customExpensesList" class="custom-expense-list"></div>
+
+                <form id="addExpenseForm" class="custom-expense-add">
+                  <input id="customExpLabel" class="input input-sm" type="text" data-i18n-placeholder="expCustomPlaceholder" placeholder="Custom kharcha (e.g. Water)" required />
+                  <input id="customExpAmt" class="input input-sm" type="number" min="1" placeholder="₹" required />
+                  <button type="submit" class="btn btn-brand btn-sm" aria-label="Add custom expense">
+                    <i class="fa-solid fa-plus"></i>
+                  </button>
+                </form>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 2. Live Seat Map -->
+        <section id="view-seats" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="seatsTitle">Live Seat Map</h2>
+              <p class="view-subtitle" data-i18n="seatsHint">Kisi bhi seat par click karke check-in, edit, mark paid, receipt ya vacate karo.</p>
+            </div>
+            <form id="seatCapacityForm" class="capacity-control">
+              <label for="seatCapacityInput" class="sr-only">Total seats</label>
+              <input id="seatCapacityInput" class="input input-sm" type="number" min="1" max="500" value="60" />
+              <button type="submit" class="btn btn-soft-blue btn-sm" data-i18n="btnSetSeats">Set Seats</button>
+            </form>
+          </div>
+
+          <div class="glass-panel card">
+            <div class="seat-toolbar" style="margin-bottom:14px;">
+              <div class="chip-group" id="shiftFilterGroup">
+                <button type="button" class="chip-btn active" data-shift="All">All</button>
+                <button type="button" class="chip-btn" data-shift="Full-Day">Full-Day</button>
+                <button type="button" class="chip-btn" data-shift="Morning">Morning</button>
+                <button type="button" class="chip-btn" data-shift="Evening">Evening</button>
+                <button type="button" class="chip-btn" data-shift="Night">Night</button>
+              </div>
+              <div class="seat-legend" id="seatLegend">
+                <span class="seat-legend-swatch"><i class="swatch-free"></i><span id="countFree">0 Free</span></span>
+                <span class="seat-legend-swatch"><i class="swatch-paid"></i><span id="countPaid">0 Paid</span></span>
+                <span class="seat-legend-swatch"><i class="swatch-due"></i><span id="countDue">0 Due</span></span>
+              </div>
+            </div>
+
+            <div class="seat-grid-scroll">
+              <div id="seatGrid" class="seat-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Pro-Rata Calculator -->
+        <section id="view-calculator" class="view-section hidden">
+          <div class="calc-wrap">
+            <div class="view-header" style="margin-bottom:14px;">
+              <div>
+                <h2 class="view-title" data-i18n="calcTitle">Pro-Rata Calculator</h2>
+                <p class="view-subtitle" data-i18n="calcSubtitle">Mid-month admission ke liye sahi partial-month fee turant calculate karo.</p>
+              </div>
+            </div>
+
+            <article class="glass-panel card">
+              <div class="calc-inputs">
+                <div class="field">
+                  <label class="field-label" for="calcJoinDate" data-i18n="calcJoinDate">Joining Date</label>
+                  <input id="calcJoinDate" class="input" type="date" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="calcMonthlyFee" data-i18n="calcMonthlyFee">Monthly Fee (₹)</label>
+                  <input id="calcMonthlyFee" class="input" type="number" min="0" value="1200" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="calcShift" data-i18n="calcShift">Shift</label>
+                  <select id="calcShift" class="select">
+                    <option value="Full-Day">Full-Day</option>
+                    <option value="Morning">Morning</option>
+                    <option value="Evening">Evening</option>
+                    <option value="Night">Night</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="brand-gradient calc-output">
+                <div>
+                  <div class="calc-output-label" data-i18n="calcRemainingDays">Bache Din</div>
+                  <div id="calcRemDays" class="calc-output-value">0 / 30</div>
+                  <div id="calcMonthLabel" class="calc-output-meta">December 2026</div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="calc-output-label" data-i18n="calcPayableFee">Payable Fee</div>
+                  <div id="calcPayable" class="calc-output-value">₹0</div>
+                  <div id="calcShiftLabel" class="calc-output-meta">Full-Day</div>
+                </div>
+              </div>
+
+              <div class="calc-actions">
+                <button type="button" id="btnCalcAssign" class="btn btn-brand btn-lg">
+                  <i class="fa-solid fa-chair"></i>
+                  <span data-i18n="btnAssignFreeSeat">Free Seat Assign Karo</span>
+                </button>
+                <a id="btnCalcWhatsApp" class="btn btn-emerald btn-lg" target="_blank" rel="noopener noreferrer" href="https://wa.me/">
+                  <i class="fa-brands fa-whatsapp"></i>
+                  <span data-i18n="btnShareWhatsApp">WhatsApp Par Bhejo</span>
+                </a>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 4. Fee Due & WhatsApp -->
+        <section id="view-whatsapp" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="waTitle">Fee Due &amp; WhatsApp</h2>
+              <p class="view-subtitle">Automate 1st cycle due tagging and send one-tap WhatsApp payment reminders.</p>
+            </div>
+          </div>
+
+          <div class="split-1-2">
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-bolt" style="color: var(--amber-500);"></i>
+                  <span data-i18n="autoTitle">1st &amp; 4th Tarikh Automation</span>
+                </h3>
+              </div>
+              <div class="toggle-list">
+                <label class="toggle-card">
+                  <input id="auto1stToggle" type="checkbox" checked />
+                  <div>
+                    <strong data-i18n="auto1st">1st Tarikh Auto Fee Due</strong>
+                    <span data-i18n="auto1stDesc">Cycle start par occupied seats ko due mark karo.</span>
+                  </div>
+                </label>
+                <label class="toggle-card">
+                  <input id="auto4thToggle" type="checkbox" checked />
+                  <div>
+                    <strong data-i18n="auto4th">4th Tarikh Unpaid Invoice</strong>
+                    <span data-i18n="auto4thDesc">Due students ke liye WhatsApp payment reminder links active rakho.</span>
+                  </div>
+                </label>
+              </div>
+              <button type="button" id="btnTrigger1st" class="btn btn-amber btn-block">
+                <i class="fa-solid fa-rotate"></i>
+                <span data-i18n="btnTrigger1st">Mark All Occupied Due (1st Cycle)</span>
+              </button>
+            </article>
+
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-brands fa-whatsapp" style="color: var(--emerald-600);"></i>
+                  <span data-i18n="pendingDueTitle">Pending Fee Due List</span>
+                </h3>
+                <span id="dueTotalPill" class="pill pill-due">₹0 due</span>
+              </div>
+              <div class="table-wrap">
+                <table class="table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="thStudent">Student</th>
+                      <th data-i18n="thSeat">Seat</th>
+                      <th data-i18n="thFee">Fee</th>
+                      <th data-i18n="thActions">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dueTableBody"></tbody>
+                </table>
+              </div>
+              <div id="dueEmpty" class="empty-state hidden">
+                <i class="fa-solid fa-circle-check" style="color: var(--emerald-400);"></i>
+                <span data-i18n="emptyDue">Abhi koi dues pending nahi hain.</span>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 5. Broadcast Hub -->
+        <section id="view-broadcast" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="broadcastTitle">Broadcast Hub</h2>
+              <p class="view-subtitle">Draft library announcements, log every notice, and launch WhatsApp instantly.</p>
+            </div>
+          </div>
+
+          <div class="split-2">
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-paper-plane" style="color: var(--blue-600);"></i>
+                  <span data-i18n="broadcastComposer">Students Ko Notice Bhejo</span>
+                </h3>
+              </div>
+              <div class="chip-group" style="margin-bottom:12px;">
+                <button type="button" class="chip-btn tpl-chip" data-tpl="due">1st Due</button>
+                <button type="button" class="chip-btn tpl-chip" data-tpl="holiday">Holiday</button>
+                <button type="button" class="chip-btn tpl-chip" data-tpl="wifi">WiFi</button>
+              </div>
+              <div class="field" style="margin-bottom:14px;">
+                <label class="sr-only" for="broadcastText">Broadcast notice text</label>
+                <textarea id="broadcastText" class="textarea" rows="4" data-i18n-placeholder="broadcastPlaceholder" placeholder="Notice likho..."></textarea>
+              </div>
+              <button type="button" id="btnSendBroadcast" class="btn btn-emerald btn-block">
+                <i class="fa-brands fa-whatsapp"></i>
+                <span data-i18n="btnBroadcastSend">Log &amp; WhatsApp Kholo</span>
+              </button>
+            </article>
+
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-bullhorn" style="color: var(--indigo-600);"></i>
+                  <span data-i18n="broadcastHistory">Broadcast History</span>
+                </h3>
+              </div>
+              <div id="broadcastLog" class="feed-list"></div>
+              <div id="broadcastEmpty" class="empty-state hidden">
+                <i class="fa-solid fa-comments"></i>
+                <span data-i18n="emptyBroadcast">Abhi koi broadcast nahi hua hai.</span>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- 6. Student Registry -->
+        <section id="view-registry" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="registryTitle">Student Registry</h2>
+              <p class="view-subtitle" data-i18n="registrySubtitle">Sabhi seated students ki complete list.</p>
+            </div>
+            <span id="registryCountPill" class="pill pill-blue">0 students</span>
+          </div>
+
+          <article class="glass-panel card">
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th data-i18n="thStudent">Student</th>
+                    <th data-i18n="thSeatShift">Seat / Shift</th>
+                    <th data-i18n="thIdProof">ID Proof</th>
+                    <th data-i18n="thStatus">Status</th>
+                    <th data-i18n="thActions">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="registryTableBody"></tbody>
+              </table>
+            </div>
+            <div id="registryEmpty" class="empty-state hidden">
+              <i class="fa-solid fa-user-plus"></i>
+              <span data-i18n="emptyRegistry">Abhi koi student checked-in nahi hai.</span>
+            </div>
+          </article>
+        </section>
+
+        <!-- 7. Branding & Security -->
+        <section id="view-settings" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="settingsTitle">Branding &amp; Security</h2>
+              <p class="view-subtitle">Customize library identity, update credentials, and sync JSON snapshots.</p>
+            </div>
+          </div>
+
+          <div class="split-2">
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-palette" style="color: var(--blue-600);"></i>
+                  <span data-i18n="brandingCardTitle">Library Branding &amp; DP</span>
+                </h3>
+              </div>
+              <div class="dp-upload-row">
+                <img id="settingsDpPreview" class="avatar-img lg" alt="Library DP preview" src="" />
+                <div>
+                  <label class="btn btn-soft-blue btn-sm" for="dpFileInput">
+                    <i class="fa-solid fa-camera"></i>
+                    <span data-i18n="btnUploadPhoto">Upload Photo</span>
+                  </label>
+                  <input id="dpFileInput" type="file" accept="image/*" class="sr-only" />
+                  <p class="cell-sub" style="margin-top:6px;">PNG/JPG saved locally for receipts &amp; sidebar.</p>
+                </div>
+              </div>
+              <form id="brandingForm" class="auth-form">
+                <div class="field">
+                  <label class="field-label" for="setLibName" data-i18n="labelLibName">Library Ka Naam</label>
+                  <input id="setLibName" class="input" type="text" required />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="setOwnerName" data-i18n="labelOwnerName">Owner Ka Naam</label>
+                  <input id="setOwnerName" class="input" type="text" required />
+                </div>
+                <button type="submit" class="btn btn-brand" data-i18n="btnSaveBranding">Save Branding</button>
+              </form>
+            </article>
+
+            <article class="glass-panel card">
+              <div class="card-header">
+                <h3 class="card-title">
+                  <i class="fa-solid fa-shield-halved" style="color: var(--indigo-600);"></i>
+                  <span data-i18n="securityCardTitle">Account Password &amp; Webhook Sync</span>
+                </h3>
+              </div>
+              <form id="passwordForm" class="auth-form" style="margin-bottom:18px;">
+                <div class="field">
+                  <label class="field-label" for="newPassInput" data-i18n="labelPassword">Password</label>
+                  <input id="newPassInput" class="input" type="password" minlength="6" data-i18n-placeholder="newPasswordPlaceholder" placeholder="New login password (optional)" required />
+                </div>
+                <button type="submit" class="btn btn-dark" data-i18n="btnUpdatePassword">Update Password</button>
+              </form>
+              <form id="webhookForm" class="auth-form" style="padding-top:16px; border-top:1px solid var(--blue-100);">
+                <div class="field">
+                  <label class="field-label" for="webhookUrlInput">Webhook Endpoint (Optional)</label>
+                  <input id="webhookUrlInput" class="input" type="url" data-i18n-placeholder="webhookPlaceholder" placeholder="Optional webhook URL (https://...)" />
+                </div>
+                <button type="submit" class="btn btn-soft-blue">
+                  <i class="fa-solid fa-cloud-arrow-up"></i>
+                  <span data-i18n="btnSyncSnapshot">Sync Snapshot</span>
+                </button>
+              </form>
+            </article>
+          </div>
+        </section>
+
+        <!-- 8. Audit & Backup -->
+        <section id="view-audit" class="view-section hidden">
+          <div class="view-header">
+            <div>
+              <h2 class="view-title" data-i18n="auditTitle">Audit &amp; Backup</h2>
+              <p class="view-subtitle">Export student registers, back up full tenant data, and review recent actions.</p>
+            </div>
+            <div class="row-actions">
+              <button type="button" id="btnExportCsv" class="btn btn-soft-blue btn-sm">
+                <i class="fa-solid fa-file-csv"></i>
+                <span data-i18n="btnExportCsv">Export CSV</span>
+              </button>
+              <button type="button" id="btnBackupJson" class="btn btn-brand btn-sm">
+                <i class="fa-solid fa-download"></i>
+                <span data-i18n="btnBackupJson">Backup JSON</span>
+              </button>
+              <label class="btn btn-emerald btn-sm" for="restoreJsonInput">
+                <i class="fa-solid fa-upload"></i>
+                <span data-i18n="btnRestoreJson">Restore JSON</span>
+              </label>
+              <input id="restoreJsonInput" type="file" accept="application/json,.json" class="sr-only" />
+            </div>
+          </div>
+
+          <article class="glass-panel card">
+            <div id="auditFeed" class="feed-list"></div>
+            <div id="auditEmpty" class="empty-state hidden">
+              <i class="fa-solid fa-clock-rotate-left"></i>
+              <span data-i18n="emptyAudit">Abhi koi audit event record nahi hua hai.</span>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Seat Modal -->
+  <div id="seatModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="seatModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="seatModalTitle" class="modal-title">Seat #1</h3>
+        <button type="button" class="icon-close" data-close="seatModal" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <form id="seatForm" class="auth-form">
+        <input id="seatNumberHidden" type="hidden" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="seatStudentName">Student Name</label>
+            <input id="seatStudentName" class="input" type="text" placeholder="e.g. Aarav Sharma" required />
+          </div>
+          <div class="field">
+            <label class="field-label" for="seatStudentPhone">WhatsApp Phone</label>
+            <input id="seatStudentPhone" class="input" type="tel" placeholder="919876543210" required />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="seatShift">Shift</label>
+            <select id="seatShift" class="select">
+              <option value="Full-Day">Full-Day</option>
+              <option value="Morning">Morning</option>
+              <option value="Evening">Evening</option>
+              <option value="Night">Night</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="seatFee">Monthly Fee (₹)</label>
+            <input id="seatFee" class="input" type="number" min="0" value="1200" required />
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label class="field-label" for="seatStatus">Payment Status</label>
+            <select id="seatStatus" class="select">
+              <option value="paid">Paid</option>
+              <option value="due">Due</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label" for="seatJoinDate">Joining Date</label>
+            <input id="seatJoinDate" class="input" type="date" />
+          </div>
+        </div>
+        <label class="checkbox-row">
+          <input id="seatIdVerified" type="checkbox" />
+          <span>ID Proof Verified</span>
+        </label>
+
+        <div class="modal-footer">
+          <div class="row-actions">
+            <button type="button" id="btnSeatVacate" class="btn btn-soft-rose btn-sm hidden">
+              <i class="fa-solid fa-door-open"></i>
+              <span data-i18n="btnVacate">Vacate</span>
+            </button>
+            <button type="button" id="btnSeatReceipt" class="btn btn-soft-blue btn-sm hidden">
+              <i class="fa-solid fa-receipt"></i>
+              <span data-i18n="btnReceipt">Receipt</span>
+            </button>
+          </div>
+          <button type="submit" class="btn btn-brand">
+            <i class="fa-solid fa-check"></i>
+            <span data-i18n="btnSave">Save</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Receipt Modal -->
+  <div id="receiptModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="receiptModalTitle">
+    <div class="modal-card">
+      <div class="modal-header no-print">
+        <h3 id="receiptModalTitle" class="modal-title" data-i18n="receiptTitle">Digital Fee Receipt</h3>
+        <button type="button" class="icon-close" data-close="receiptModal" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+
+      <div id="printableReceipt" class="receipt-sheet">
+        <div class="receipt-head">
+          <div class="receipt-brand">
+            <img id="recDp" class="avatar-img" alt="Library logo" src="" />
+            <div>
+              <div id="recLibName" style="font-size:15px; font-weight:900;">Library</div>
+              <div style="font-size:11.5px; color:var(--text-muted); font-weight:600;" data-i18n="receiptTitle">Digital Fee Receipt</div>
+            </div>
+          </div>
+          <div id="recId" class="receipt-id">#REC-0001</div>
+        </div>
+
+        <div class="receipt-rows">
+          <div class="receipt-row"><span>Student</span><strong id="recStudent">—</strong></div>
+          <div class="receipt-row"><span>Phone</span><strong id="recPhone">—</strong></div>
+          <div class="receipt-row"><span>Seat &amp; Shift</span><strong id="recSeatShift">—</strong></div>
+          <div class="receipt-row"><span>Date</span><strong id="recDate">—</strong></div>
+          <div class="receipt-row"><span>Status</span><span id="recStatusPill" class="pill pill-paid">PAID</span></div>
+        </div>
+
+        <div class="receipt-total">
+          <span>Amount Paid</span>
+          <span id="recAmount">₹0</span>
+        </div>
+      </div>
+
+      <div class="modal-footer no-print">
+        <button type="button" id="btnPrintReceipt" class="btn btn-dark btn-sm">
+          <i class="fa-solid fa-print"></i>
+          <span data-i18n="btnPrintPdf">Print / PDF</span>
+        </button>
+        <div class="row-actions">
+          <a id="btnRecWhatsApp" class="btn btn-emerald btn-sm" target="_blank" rel="noopener noreferrer" href="https://wa.me/">
+            <i class="fa-brands fa-whatsapp"></i> WhatsApp
+          </a>
+          <button type="button" class="btn btn-ghost btn-sm" data-close="receiptModal" data-i18n="btnClose">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Subscription Lock Overlay -->
+  <div id="lockOverlay" class="lock-overlay hidden" role="alertdialog" aria-modal="true">
+    <div class="lock-card">
+      <div class="lock-icon"><i class="fa-solid fa-lock"></i></div>
+      <h2 style="margin:0 0 8px; font-size:21px; font-weight:900;" data-i18n="lockTitle">Subscription Lock Hai</h2>
+      <p style="margin:0 0 20px; font-size:13px; color:var(--text-muted); line-height:1.5;" data-i18n="lockDesc">Aapka subscription expire ho chuka hai ya administrator ne block kiya hai.</p>
+      <button type="button" id="btnLockSignOut" class="btn btn-dark btn-block" data-i18n="btnSignOut">Sign Out</button>
+    </div>
+  </div>
+
+  <!-- Hidden Super Admin Key Modal -->
+  <div id="adminKeyModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adminKeyTitle">
+    <div class="modal-card" style="max-width:360px;">
+      <div class="modal-header">
+        <h3 id="adminKeyTitle" class="modal-title">Super Admin Control Key</h3>
+        <button type="button" class="icon-close" data-close="adminKeyModal" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <form id="adminKeyForm" class="auth-form">
+        <div class="field">
+          <label class="field-label" for="adminKeyInput">6-Digit Numeric Control Key</label>
+          <input id="adminKeyInput" class="input" type="password" inputmode="numeric" maxlength="6" placeholder="••••••" required />
+        </div>
+        <div id="adminKeyError" class="alert-error hidden">Invalid control key.</div>
+        <button type="submit" class="btn btn-dark btn-block">Unlock Console</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Super Admin Console Modal -->
+  <div id="adminConsoleModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="adminConsoleTitle">
+    <div class="modal-card wide">
+      <div class="modal-header">
+        <h3 id="adminConsoleTitle" class="modal-title">Tenant Subscription Console</h3>
+        <button type="button" class="icon-close" data-close="adminConsoleModal" aria-label="Close modal">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Library</th>
+              <th>Account ID</th>
+              <th>Status</th>
+              <th>Expiry Date</th>
+              <th>Quick Actions</th>
+            </tr>
+          </thead>
+          <tbody id="adminTenantRows"></tbody>
+        </table>
+      </div>
+      <form id="rotateKeyForm" style="display:flex; gap:10px; align-items:flex-end; padding-top:12px; border-top:1px solid var(--slate-100); flex-wrap:wrap;">
+        <div class="field" style="flex:1; min-width:180px;">
+          <label class="field-label" for="rotateKeyInput">Rotate 6-Digit Control Key</label>
+          <input id="rotateKeyInput" class="input input-sm" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="New 6-digit key" required />
+        </div>
+        <button type="submit" class="btn btn-dark btn-sm">Rotate Key</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
