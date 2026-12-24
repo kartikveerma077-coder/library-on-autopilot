@@ -1072,7 +1072,8 @@ a {
 .seat-grid-scroll {
   max-height: 540px;
   overflow-y: auto;
-  padding: 18px 6px 8px;
+  overflow-x: hidden;
+  padding: 56px 12px 16px;
 }
 
 .seat-grid {
@@ -1142,6 +1143,7 @@ a {
   left: 50%;
   transform: translate(-50%, 6px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   background: var(--slate-900);
   color: #fff;
@@ -1151,7 +1153,7 @@ a {
   line-height: 1.35;
   white-space: nowrap;
   box-shadow: 0 12px 24px -8px rgba(15, 23, 42, 0.4);
-  transition: opacity 0.15s ease, transform 0.15s ease;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
   z-index: 30;
 }
 
@@ -1168,6 +1170,7 @@ a {
 .seat-tile:hover .seat-tooltip,
 .seat-tile:focus-visible .seat-tooltip {
   opacity: 1;
+  visibility: visible;
   transform: translate(-50%, 0);
 }
 
