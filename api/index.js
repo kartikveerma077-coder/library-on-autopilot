@@ -4,14 +4,30 @@ const { createAdapterFromEnv } = require('../src/db');
 
 let ready;
 let server;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function initOnce() {
+  const db = createAdapterFromEnv(process.env);
+  if (db.init) await db.init();
+  server = createApp({ db, env: process.env });
+}
 
 async function init() {
   if (!ready) {
     ready = (async () => {
-      const db = createAdapterFromEnv(process.env);
-      if (db.init) await db.init();
-      server = createApp({ db, env: process.env });
+      let lastErr;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try { await initOnce(); return; }
+        catch (err) {
+          lastErr = err;
+          const race = err && (err.code === '23505' || err.code === '42P06' || err.code === '42P07');
+          if (!race) throw err;
+          await sleep(400 * (attempt + 1));
+        }
+      }
+      throw lastErr;
     })();
+    ready.catch(() => { ready = undefined; });
   }
   await ready;
 }
