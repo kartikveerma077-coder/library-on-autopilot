@@ -42,12 +42,56 @@ Run the tests (no external services needed):
 npm test
 ```
 
-## Deploy on Render (web service + Postgres)
+## Deploy on Render — one-click Blueprint (short URL, no Muse name)
+
+The included [`render.yaml`](render.yaml) Blueprint creates everything for
+you: a Node web service named **library-on-autopilot** (so the public URL
+is `https://library-on-autopilot.onrender.com` if that name is available,
+otherwise Render adds a short suffix) plus a Postgres database, with
+`DATABASE_URL`, `NODE_ENV=production`, and a Render-generated
+`ADMIN_SETUP_CODE` secret already wired up.
+
+1. Make sure `render.yaml` is at the **root of your GitHub repository**
+   (push this `app/` folder's contents as the repo root). If the app stays
+   in an `app/` subfolder, copy `render.yaml` to the repo root and add
+   `rootDir: app` to the web service in it.
+2. In [Render](https://render.com): **New → Blueprint**, connect the
+   GitHub repository, and click **Apply**. Render creates the web service
+   and the Postgres database and deploys automatically; the app creates
+   its tables on first boot. Every later push to the branch redeploys
+   (`autoDeploy`).
+3. Open the web service in the Render Dashboard and copy its URL
+   (top of the service page) — that's the link you share.
+4. **Admin setup code:** Render generated `ADMIN_SETUP_CODE` for you.
+   Read it once from the web service's **Environment** tab in the Render
+   Dashboard, then on your own device open the site → **Admin Login** →
+   **Admin Setup**, enter that code, and create your admin password
+   (see **Admin login** below). Do this before sharing the link. Never
+   share the setup code with anyone.
+5. Go to **Naya Account Banao**, create your library account, and start
+   adding students. Each student automatically gets a Student ID
+   (`STU-001`, `STU-002`, …) they can use in the Student Portal.
+
+### Free-tier limits (read this before relying on it)
+
+- **The free web service sleeps** after ~15 minutes without traffic; the
+  next visit takes about a minute to wake up. Upgrading the web service
+  to a paid plan removes the sleep.
+- **The free Postgres database expires 30 days after creation.** After
+  that it becomes inaccessible, and 14 days later Render deletes it with
+  all its data. For permanent data, either upgrade the database to a
+  paid plan before day 30, or point `DATABASE_URL` at an external
+  Postgres (e.g. Neon/Supabase free tiers) — the app only needs a
+  standard Postgres connection string.
+- Free workspaces get 750 free instance hours/month and only one free
+  Postgres database.
+
+### Manual deploy (without the Blueprint)
 
 1. Push this `app/` folder to a GitHub repository (as the repo root, or set
    the Render **Root Directory** to `app`).
 2. In [Render](https://render.com): **New → PostgreSQL**. Create the database
-   (free tier is fine to start) and note its **Internal Database URL**.
+   and note its **Internal Database URL**.
 3. **New → Web Service**, connect the GitHub repo, and set:
    - **Runtime:** Node
    - **Build Command:** `npm install`
@@ -63,13 +107,8 @@ npm test
    - Do **not** set `PORT` — Render provides it.
 5. Click **Create Web Service**. Render builds, starts the app, and the app
    creates its tables automatically on first boot.
-6. Open the service URL, go to **Naya Account Banao**, create your library
-   account, and start adding students. Each student automatically gets a
-   Student ID (`STU-001`, `STU-002`, …) they can use in the Student Portal.
 
 Notes:
-- Render's free web services sleep when idle; the first request after a
-  sleep takes ~30–60 seconds. Upgrade the instance to avoid this.
 - Use the **Internal** database URL (same region) so traffic stays private
   and fast. The app enables SSL automatically for non-localhost databases.
 
