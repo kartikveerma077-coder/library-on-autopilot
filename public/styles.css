@@ -74,3 +74,10 @@ th,td{text-align:left;padding:.6rem .5rem;border-bottom:1px solid var(--line);fo
   #receiptPrint,#receiptPrint *{visibility:visible}
   #receiptPrint{position:absolute;inset:0}
 }
+
+/* Admin */
+.admin-entry{text-align:center;margin:1rem 0 0}
+.link-btn{background:none;border:0;color:var(--muted);font-size:.85rem;text-decoration:underline;padding:.2rem}
+.link-btn:hover{color:var(--blue)}
+.admin-title{text-align:center;margin:.4rem 0 .2rem}
+#adminSearch{flex:1;min-width:220px}

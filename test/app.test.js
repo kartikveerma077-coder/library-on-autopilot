@@ -8,7 +8,7 @@ let server;
 let base;
 
 before(async () => {
-  server = createApp({ db: new MemoryAdapter(), env: { NODE_ENV: 'test' } });
+  server = createApp({ db: new MemoryAdapter(), env: { NODE_ENV: 'test', ADMIN_SETUP_CODE: 'test-setup-code-123456' } });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -47,7 +47,9 @@ test('signup creates a real account, sets httpOnly cookie, default seats = 60', 
   assert.equal(r.status, 201);
   assert.match(r.setCookie, /HttpOnly/);
   assert.equal(r.data.account.mobile, '9876543210'); // normalised
-  assert.equal(r.data.account.email, 'alpha@example.com');
+  // Owner email/Gmail is hidden in every non-admin response.
+  assert.equal(r.data.account.email, undefined);
+  assert.ok(!JSON.stringify(r.data).includes('alpha@example.com'));
   cookieA = r.cookie;
   accountA = r.data.account;
   const ws = await req('/api/workspace', { cookie: cookieA });
@@ -142,8 +144,10 @@ test('libraries list for student portal dropdown', async () => {
   const names = r.data.libraries.map((l) => l.libraryName);
   assert.ok(names.includes('Alpha Study Library'));
   assert.ok(names.includes('Beta Library'));
-  // No sensitive fields leak
+  // No sensitive fields leak (mobile or email/Gmail)
   assert.ok(!JSON.stringify(r.data).includes('9876543210'));
+  assert.ok(!JSON.stringify(r.data).includes('@'));
+  assert.ok(!JSON.stringify(r.data).toLowerCase().includes('alpha@example.com'));
 });
 
 test('student portal: correct library + ID + mobile logs in, sees only own data', async () => {
@@ -205,4 +209,147 @@ test('change password, then sign out invalidates session', async () => {
 
   await req('/api/auth/signout', { method: 'POST', cookie: cookieA });
   assert.equal((await req('/api/workspace', { cookie: cookieA })).status, 401);
+});
+
+/* ---------- Admin ---------- */
+let adminCookie;
+
+test('admin: owner/student/no session cannot call admin APIs', async () => {
+  const status = await req('/api/admin/status');
+  assert.equal(status.status, 200);
+  assert.equal(status.data.setupRequired, true);
+  assert.equal(status.data.signedIn, false);
+
+  assert.equal((await req('/api/admin/libraries')).status, 401);
+  assert.equal((await req(`/api/admin/libraries/${accountA.id}`, { method: 'DELETE' })).status, 401);
+
+  const ownerLogin = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'newsecret' } });
+  assert.equal(ownerLogin.status, 200);
+  assert.ok(!JSON.stringify(ownerLogin.data).includes('alpha@example.com'));
+  assert.equal((await req('/api/admin/libraries', { cookie: ownerLogin.cookie })).status, 401);
+  assert.equal((await req(`/api/admin/libraries/${accountA.id}`, { method: 'DELETE', cookie: ownerLogin.cookie })).status, 401);
+
+  const studentLogin = await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: accountA.id, studentId: 'STU-001', mobile: '9812345678' },
+  });
+  assert.equal(studentLogin.status, 200);
+  assert.equal((await req('/api/admin/libraries', { cookie: studentLogin.cookie })).status, 401);
+  assert.equal((await req('/api/admin/me', { cookie: studentLogin.cookie })).status, 401);
+});
+
+test('admin setup: wrong code rejected, correct code works, then setup disabled', async () => {
+  const wrong = await req('/api/admin/setup', {
+    method: 'POST', body: { setupCode: 'wrong-code', password: 'adminpass1', confirmPassword: 'adminpass1' },
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal((await req('/api/admin/status')).data.setupRequired, true);
+
+  const shortPw = await req('/api/admin/setup', {
+    method: 'POST', body: { setupCode: 'test-setup-code-123456', password: 'short', confirmPassword: 'short' },
+  });
+  assert.equal(shortPw.status, 400);
+
+  const ok = await req('/api/admin/setup', {
+    method: 'POST', body: { setupCode: 'test-setup-code-123456', password: 'adminpass1', confirmPassword: 'adminpass1' },
+  });
+  assert.equal(ok.status, 201);
+  assert.match(ok.setCookie, /loa_admin_session=/);
+  assert.match(ok.setCookie, /HttpOnly/);
+  adminCookie = ok.cookie;
+
+  const again = await req('/api/admin/setup', {
+    method: 'POST', body: { setupCode: 'test-setup-code-123456', password: 'otherpass1', confirmPassword: 'otherpass1' },
+  });
+  assert.equal(again.status, 409);
+  assert.equal((await req('/api/admin/status', { cookie: adminCookie })).data.setupRequired, false);
+  assert.equal((await req('/api/admin/status', { cookie: adminCookie })).data.signedIn, true);
+});
+
+test('admin list: libraries, student counts, email masked only', async () => {
+  const r = await req('/api/admin/libraries', { cookie: adminCookie });
+  assert.equal(r.status, 200);
+  assert.equal(r.data.libraries.length, 2);
+  const alpha = r.data.libraries.find((l) => l.libraryName === 'Alpha Study Library');
+  const beta = r.data.libraries.find((l) => l.libraryName === 'Beta Library');
+  assert.equal(alpha.ownerName, 'Owner A');
+  assert.equal(alpha.mobile, '9876543210');
+  assert.equal(alpha.studentCount, 2);
+  assert.equal(beta.studentCount, 1);
+  assert.ok(alpha.createdAt);
+  assert.equal(alpha.emailMasked, 'a***@example.com');
+  assert.ok(!JSON.stringify(r.data).includes('alpha@example.com'));
+  assert.equal(alpha.email, undefined);
+
+  const search = await req('/api/admin/libraries?q=beta', { cookie: adminCookie });
+  assert.equal(search.data.libraries.length, 1);
+  assert.equal(search.data.libraries[0].libraryName, 'Beta Library');
+});
+
+test('admin signin: wrong password rejected, right password works', async () => {
+  assert.equal((await req('/api/admin/signin', { method: 'POST', body: { password: 'wrong-admin' } })).status, 401);
+  const ok = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass1' } });
+  assert.equal(ok.status, 200);
+  assert.match(ok.setCookie, /HttpOnly/);
+  adminCookie = ok.cookie;
+  assert.equal((await req('/api/admin/me', { cookie: adminCookie })).status, 200);
+});
+
+test('admin removes one library: owner locked out, other library unaffected', async () => {
+  const list = (await req('/api/admin/libraries', { cookie: adminCookie })).data.libraries;
+  const beta = list.find((l) => l.libraryName === 'Beta Library');
+  const removed = await req(`/api/admin/libraries/${beta.id}`, { method: 'DELETE', cookie: adminCookie });
+  assert.equal(removed.status, 200);
+
+  // Removed owner cannot sign in, old session dead, library gone from portal list
+  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9123456780', password: 'secret2' } })).status, 401);
+  assert.equal((await req('/api/workspace', { cookie: cookieB })).status, 401);
+  const libs = (await req('/api/libraries')).data.libraries;
+  assert.ok(!libs.some((l) => l.libraryName === 'Beta Library'));
+  assert.ok(libs.some((l) => l.libraryName === 'Alpha Study Library'));
+  assert.ok(!JSON.stringify(libs).includes('@'));
+  const studentGone = await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: beta.id, studentId: 'STU-001', mobile: '9000000002' },
+  });
+  assert.equal(studentGone.status, 401);
+
+  // Other library unaffected
+  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'newsecret' } })).status, 200);
+  const after = (await req('/api/admin/libraries', { cookie: adminCookie })).data.libraries;
+  assert.equal(after.length, 1);
+  assert.equal(after[0].libraryName, 'Alpha Study Library');
+  // Removing again is a 404
+  assert.equal((await req(`/api/admin/libraries/${beta.id}`, { method: 'DELETE', cookie: adminCookie })).status, 404);
+});
+
+test('admin change password + sign out', async () => {
+  assert.equal((await req('/api/admin/change-password', {
+    method: 'POST', cookie: adminCookie, body: { currentPassword: 'nope', newPassword: 'adminpass2', confirmPassword: 'adminpass2' },
+  })).status, 401);
+  assert.equal((await req('/api/admin/change-password', {
+    method: 'POST', cookie: adminCookie, body: { currentPassword: 'adminpass1', newPassword: 'adminpass2', confirmPassword: 'adminpass2' },
+  })).status, 200);
+  assert.equal((await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass1' } })).status, 401);
+  const ok = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass2' } });
+  assert.equal(ok.status, 200);
+  await req('/api/admin/signout', { method: 'POST', cookie: ok.cookie });
+  assert.equal((await req('/api/admin/me', { cookie: ok.cookie })).status, 401);
+  assert.equal((await req('/api/admin/libraries', { cookie: ok.cookie })).status, 401);
+});
+
+test('admin setup in production requires a strong ADMIN_SETUP_CODE', async () => {
+  for (const env of [
+    { NODE_ENV: 'production' },
+    { NODE_ENV: 'production', ADMIN_SETUP_CODE: 'short' },
+    { NODE_ENV: 'production', ADMIN_SETUP_CODE: 'dev-admin-setup' },
+  ]) {
+    const srv = createApp({ db: new MemoryAdapter(), env });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    try {
+      const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/admin/setup`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ setupCode: env.ADMIN_SETUP_CODE || 'anything', password: 'adminpass1', confirmPassword: 'adminpass1' }),
+      });
+      assert.equal(res.status, 503);
+    } finally { srv.close(); }
+  }
 });

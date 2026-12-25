@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Library On Autopilot — Permanent Multi-Tenant SaaS Dashboard</title>
+<meta name="description" content="Library On Autopilot — study library seat map, fees, attendance and student portal.">
+<meta property="og:title" content="Library On Autopilot">
+<meta property="og:description" content="Study library management: live seat map, fees, attendance and student portal.">
+<meta property="og:type" content="website">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -87,7 +91,58 @@
       <button class="primary" type="submit" data-i18n="studentBtn">Student Portal Kholo</button>
       <p class="hint" data-i18n="studentHint">Your Student ID is given by your library owner (e.g. STU-001).</p>
     </form>
+
+    <!-- Admin (discreet) -->
+    <form id="adminForm" class="auth-form hidden">
+      <h2 id="adminFormTitle" class="admin-title">Admin Login</h2>
+      <p class="hint" id="adminFormHint"></p>
+      <label id="adminSetupCodeField" class="hidden"><span>One-time Setup Code</span>
+        <input name="setupCode" autocomplete="off" placeholder="Code from server settings">
+      </label>
+      <label><span id="adminPasswordLabel">Admin Password</span>
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <label id="adminConfirmField" class="hidden"><span>Confirm Admin Password</span>
+        <input name="confirmPassword" type="password" autocomplete="new-password">
+      </label>
+      <button class="primary" type="submit" id="adminSubmitBtn">Admin Login</button>
+      <p class="hint"><button type="button" id="adminBackBtn" class="link-btn">← Back to Sign In</button></p>
+    </form>
+    <p class="admin-entry"><button type="button" id="adminLoginBtn" class="link-btn">Admin Login</button></p>
   </div>
+</main>
+
+<!-- ============ ADMIN PANEL ============ -->
+<main id="adminView" class="hidden">
+  <header class="topbar">
+    <div><strong>Admin Panel</strong> <span class="muted">· Library On Autopilot</span></div>
+    <button id="adminSignOut" class="ghost" type="button">Admin Sign Out</button>
+  </header>
+  <section class="page">
+    <div class="card">
+      <h2>All Libraries</h2>
+      <p class="muted">Remove a library owner to delete their account, library and students. They will not be able to sign in again.</p>
+      <div class="toolbar">
+        <input id="adminSearch" type="search" placeholder="Search library, owner or mobile…" aria-label="Search libraries">
+        <button id="adminRefresh" class="small-btn" type="button">Refresh</button>
+      </div>
+      <p id="adminMsg" class="hidden" role="status"></p>
+      <div id="adminLibraries"></div>
+    </div>
+    <div class="card">
+      <h3>Change Admin Password</h3>
+      <form id="adminPasswordForm">
+        <label><span>Current Admin Password</span>
+          <input name="currentPassword" type="password" required autocomplete="current-password"></label>
+        <label><span>New Admin Password (min 8)</span>
+          <input name="newPassword" type="password" required minlength="8" autocomplete="new-password"></label>
+        <label><span>Confirm New Admin Password</span>
+          <input name="confirmPassword" type="password" required minlength="8" autocomplete="new-password"></label>
+        <button class="primary" type="submit">Change Admin Password</button>
+      </form>
+      <p id="adminPasswordMsg"></p>
+    </div>
+  </section>
 </main>
 
 <!-- ============ STUDENT PORTAL VIEW ============ -->

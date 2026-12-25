@@ -52,8 +52,23 @@ function hashToken(token) {
   return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
+// Constant-time string comparison (for the admin setup code).
+function safeEqualString(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a ?? '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b ?? '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+// a***@example.com — never expose a full owner email/Gmail address.
+function maskEmail(email) {
+  const value = String(email || '').trim().toLowerCase();
+  const at = value.indexOf('@');
+  if (at < 1) return '';
+  return `${value[0]}***@${value.slice(at + 1)}`;
+}
+
 function newId() {
   return crypto.randomUUID();
 }
 
-module.exports = { normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword, newSessionToken, hashToken, newId };
+module.exports = { normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword, newSessionToken, hashToken, newId, safeEqualString, maskEmail };

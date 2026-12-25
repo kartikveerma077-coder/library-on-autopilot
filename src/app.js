@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword,
-  newSessionToken, hashToken, newId,
+  newSessionToken, hashToken, newId, safeEqualString, maskEmail,
 } = require('./security');
 const { defaultWorkspace, sanitiseWorkspace } = require('./workspace');
 
@@ -17,6 +17,8 @@ const STATIC = {
 };
 const OWNER_COOKIE = 'loa_session';
 const STUDENT_COOKIE = 'loa_student_session';
+const ADMIN_COOKIE = 'loa_admin_session';
+const DEV_ADMIN_SETUP_CODE = 'dev-admin-setup'; // local dev only, never in production
 const MAX_BODY = 2 * 1024 * 1024;
 
 function createApp({ db, env = process.env } = {}) {
@@ -101,8 +103,9 @@ function createApp({ db, env = process.env } = {}) {
     return account;
   }
 
+  // Owner email/Gmail is never included in any non-admin response.
   function publicAccount(a) {
-    return { id: a.id, libraryName: a.libraryName, ownerName: a.ownerName, mobile: a.mobile, email: a.email || '' };
+    return { id: a.id, libraryName: a.libraryName, ownerName: a.ownerName, mobile: a.mobile };
   }
 
   async function startOwnerSession(req, res, account, keepSignedIn) {
@@ -113,6 +116,98 @@ function createApp({ db, env = process.env } = {}) {
       expiresAt: new Date(Date.now() + days * 24 * 3600 * 1000).toISOString(),
     });
     return cookieHeader(req, OWNER_COOKIE, token, days * 24 * 3600);
+  }
+
+  /* ---------------- Admin ----------------
+     One admin password for the whole site, set up once with a one-time
+     setup code from ADMIN_SETUP_CODE. In production the code must be set
+     and strong (>= 16 chars) before setup is allowed at all; the dev-only
+     default works only outside production. */
+  function adminSetupCode() {
+    const configured = typeof env.ADMIN_SETUP_CODE === 'string' ? env.ADMIN_SETUP_CODE.trim() : '';
+    if (env.NODE_ENV === 'production') {
+      if (!configured || configured.length < 16 || configured === DEV_ADMIN_SETUP_CODE) return null;
+      return configured;
+    }
+    return configured || DEV_ADMIN_SETUP_CODE;
+  }
+
+  async function startAdminSession(req, accountDays = 7) {
+    const token = newSessionToken();
+    await db.createAdminSession({
+      tokenHash: hashToken(token),
+      expiresAt: new Date(Date.now() + accountDays * 24 * 3600 * 1000).toISOString(),
+    });
+    return cookieHeader(req, ADMIN_COOKIE, token, accountDays * 24 * 3600);
+  }
+
+  async function requireAdmin(req, res) {
+    const token = parseCookies(req)[ADMIN_COOKIE];
+    if (!token) { fail(res, 401, 'Admin sign in required.'); return null; }
+    const session = await db.getAdminSession(hashToken(token));
+    if (!session || new Date(session.expiresAt).getTime() < Date.now()) {
+      fail(res, 401, 'Admin session expired. Please sign in again.');
+      return null;
+    }
+    return { tokenHash: hashToken(token) };
+  }
+
+  async function handleAdminSetup(req, res) {
+    const body = await readBody(req);
+    if (rateLimited(req, 'admin-setup')) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
+    if (await db.getAdmin()) return fail(res, 409, 'Admin is already set up. Use Admin Login.');
+    const expected = adminSetupCode();
+    if (!expected) {
+      return fail(res, 503, 'Admin setup is not enabled. Set a strong ADMIN_SETUP_CODE (16+ characters) in the server environment first.');
+    }
+    const setupCode = typeof body.setupCode === 'string' ? body.setupCode.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    const confirm = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+    if (!safeEqualString(setupCode, expected)) return fail(res, 401, 'Setup code is incorrect.');
+    if (password.length < 8) return fail(res, 400, 'Admin password must be at least 8 characters.');
+    if (confirm && confirm !== password) return fail(res, 400, 'Passwords do not match.');
+    const created = await db.createAdmin({
+      passwordHash: await hashPassword(password),
+      createdAt: new Date().toISOString(),
+    });
+    if (!created) return fail(res, 409, 'Admin is already set up. Use Admin Login.');
+    const cookie = await startAdminSession(req);
+    return sendJson(res, 201, { ok: true, admin: true }, { 'Set-Cookie': cookie });
+  }
+
+  async function handleAdminSignin(req, res) {
+    const body = await readBody(req);
+    if (rateLimited(req, 'admin-signin')) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
+    const password = typeof body.password === 'string' ? body.password : '';
+    const admin = await db.getAdmin();
+    if (!admin) return fail(res, 409, 'Admin is not set up yet. Complete Admin Setup first.');
+    if (!password || !(await verifyPassword(password, admin.passwordHash))) {
+      return fail(res, 401, 'Admin password is incorrect.');
+    }
+    const cookie = await startAdminSession(req);
+    return sendJson(res, 200, { ok: true, admin: true }, { 'Set-Cookie': cookie });
+  }
+
+  async function handleAdminLibraries(req, res, url) {
+    const admin = await requireAdmin(req, res);
+    if (!admin) return;
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    let rows = await db.listAccountsForAdmin();
+    if (q) {
+      rows = rows.filter((a) => [a.libraryName, a.ownerName, a.mobile]
+        .some((v) => String(v || '').toLowerCase().includes(q)));
+    }
+    return sendJson(res, 200, {
+      libraries: rows.map((a) => ({
+        id: a.id,
+        libraryName: a.libraryName,
+        ownerName: a.ownerName,
+        mobile: a.mobile,
+        emailMasked: maskEmail(a.email),
+        studentCount: a.studentCount || 0,
+        createdAt: a.createdAt || null,
+      })),
+    });
   }
 
   async function handleSignup(req, res) {
@@ -243,6 +338,54 @@ function createApp({ db, env = process.env } = {}) {
       }
 
       if (pathname.startsWith('/api/')) {
+        if (pathname === '/api/admin/status' && req.method === 'GET') {
+          const admin = await db.getAdmin();
+          let signedIn = false;
+          const token = parseCookies(req)[ADMIN_COOKIE];
+          if (token) {
+            const session = await db.getAdminSession(hashToken(token));
+            signedIn = Boolean(session && new Date(session.expiresAt).getTime() >= Date.now());
+          }
+          return sendJson(res, 200, { setupRequired: !admin, signedIn });
+        }
+        if (pathname === '/api/admin/setup' && req.method === 'POST') return await handleAdminSetup(req, res);
+        if (pathname === '/api/admin/signin' && req.method === 'POST') return await handleAdminSignin(req, res);
+        if (pathname === '/api/admin/signout' && req.method === 'POST') {
+          const token = parseCookies(req)[ADMIN_COOKIE];
+          if (token) await db.deleteAdminSession(hashToken(token));
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(req, ADMIN_COOKIE, '', 0) });
+        }
+        if (pathname === '/api/admin/me' && req.method === 'GET') {
+          const admin = await requireAdmin(req, res);
+          if (!admin) return;
+          return sendJson(res, 200, { admin: true });
+        }
+        if (pathname === '/api/admin/change-password' && req.method === 'POST') {
+          const adminSession = await requireAdmin(req, res);
+          if (!adminSession) return;
+          const body = await readBody(req);
+          const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+          const next = typeof body.newPassword === 'string' ? body.newPassword : '';
+          const confirm = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
+          const admin = await db.getAdmin();
+          if (!admin || !(await verifyPassword(current, admin.passwordHash))) {
+            return fail(res, 401, 'Current admin password is incorrect.');
+          }
+          if (next.length < 8) return fail(res, 400, 'New admin password must be at least 8 characters.');
+          if (confirm && confirm !== next) return fail(res, 400, 'Passwords do not match.');
+          await db.updateAdminPassword(await hashPassword(next));
+          await db.deleteAdminSessionsExcept(adminSession.tokenHash);
+          return sendJson(res, 200, { ok: true });
+        }
+        if (pathname === '/api/admin/libraries' && req.method === 'GET') return await handleAdminLibraries(req, res, url);
+        const adminDeleteMatch = pathname.match(/^\/api\/admin\/libraries\/([^/]+)$/);
+        if (adminDeleteMatch && req.method === 'DELETE') {
+          const admin = await requireAdmin(req, res);
+          if (!admin) return;
+          const removed = await db.deleteAccount(decodeURIComponent(adminDeleteMatch[1]));
+          if (!removed) return fail(res, 404, 'Library not found.');
+          return sendJson(res, 200, { ok: true, removed: true });
+        }
         if (pathname === '/api/libraries' && req.method === 'GET') {
           return sendJson(res, 200, { libraries: await db.listLibraries() });
         }

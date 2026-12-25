@@ -57,6 +57,9 @@ npm test
    - `DATABASE_URL` = the Postgres **Internal Database URL** from step 2
      (or use **Add from Database** to link it automatically)
    - `NODE_ENV` = `production`
+   - `ADMIN_SETUP_CODE` = a strong random code of 16+ characters
+     (e.g. output of `openssl rand -hex 24`). Required before the admin
+     account can be set up; see **Admin login** below.
    - Do **not** set `PORT` — Render provides it.
 5. Click **Create Web Service**. Render builds, starts the app, and the app
    creates its tables automatically on first boot.
@@ -80,8 +83,35 @@ See `.env.example`. Summary:
 | `PORT` | No (Render sets it) | HTTP port, default 3000 |
 | `NODE_ENV` | Set `production` on Render | Secure cookies, HSTS, requires `DATABASE_URL` |
 | `LOCAL_DATA_FILE` | No | Local-dev JSON storage path override |
+| `ADMIN_SETUP_CODE` | Production: yes, before admin setup | One-time code to create the admin password; must be 16+ characters in production |
 
 No secrets are committed to the repo.
+
+## Admin login
+
+The site owner (admin) can see and remove any library owner who signed up,
+from their own device:
+
+1. Set `ADMIN_SETUP_CODE` in the server environment (Render → Environment)
+   to a strong random value of **16+ characters**. In production, admin
+   setup is refused until this is set. Locally (non-production) the
+   dev-only default setup code is `dev-admin-setup` if the variable is unset.
+2. Open the website and tap the discreet **Admin Login** link at the bottom
+   of the login card. First time it shows **Admin Setup**: enter the
+   one-time setup code and create an admin password (min 8 characters).
+   Setup is then permanently disabled — nobody can set it up again.
+3. After that, **Admin Login** asks only for the admin password. The admin
+   session is a separate httpOnly cookie; signing in as admin on your
+   device reopens the panel automatically.
+4. The **Admin Panel** lists every library (library, owner, mobile, masked
+   email, student count, joined date) with search. **Remove** (with
+   confirmation) deletes that owner's account, workspace and sessions —
+   they cannot sign in again and their library disappears from the Student
+   Portal list. Admin password can be changed inside the panel.
+
+Owner email/Gmail addresses are hidden: they never appear in the Student
+Portal library list, any owner/student API response, or page metadata/share
+text, and the admin list only shows a masked form like `a***@gmail.com`.
 
 ## Features
 
@@ -98,6 +128,8 @@ No secrets are committed to the repo.
   pro-rata calculator, expenses, broadcast log with WhatsApp links,
   digital receipts with print view, CSV export, JSON backup/restore,
   library branding + seat-capacity settings (default 60 seats).
+- **Admin:** one-time setup-code-gated admin password, admin panel listing
+  all libraries with search and one-tap owner removal, masked emails.
 - **Languages:** EN / Hindi / Hinglish toggle on the login screen
   (Hinglish default; preference stored in localStorage only).
 

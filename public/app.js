@@ -85,6 +85,7 @@ function showView(name) {
   $('#authView').classList.toggle('hidden', name !== 'auth');
   $('#studentView').classList.toggle('hidden', name !== 'student');
   $('#dashboardView').classList.toggle('hidden', name !== 'dashboard');
+  $('#adminView').classList.toggle('hidden', name !== 'admin');
 }
 
 /* ---------- Tabs ---------- */
@@ -93,6 +94,7 @@ document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click',
   $('#signinForm').classList.toggle('hidden', tab.dataset.tab !== 'signin');
   $('#signupForm').classList.toggle('hidden', tab.dataset.tab !== 'signup');
   $('#studentForm').classList.toggle('hidden', tab.dataset.tab !== 'student');
+  $('#adminForm').classList.add('hidden');
   showAuthError('');
   if (tab.dataset.tab === 'student') loadLibraries();
 }));
@@ -628,7 +630,7 @@ function renderSettings() {
         <label class="small-btn" style="margin:0">Restore JSON Backup
           <input id="importJson" type="file" accept="application/json" class="hidden"></label>
       </div>
-      <p class="muted">Account: ${esc(account ? account.mobile : '')}${account && account.email ? ' · ' + esc(account.email) : ''}</p>
+      <p class="muted">Account mobile: ${esc(account ? account.mobile : '')}</p>
     </div>`;
   $('#settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -703,6 +705,123 @@ $('#modalForm').addEventListener('submit', async (e) => {
 });
 $('#modalBackdrop').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeModal(); });
 
+/* ---------- Admin ---------- */
+let adminSetupRequired = false;
+let adminLibraries = [];
+
+async function openAdminForm() {
+  showAuthError('');
+  try {
+    const status = await api('/api/admin/status');
+    adminSetupRequired = Boolean(status.setupRequired);
+    if (status.signedIn) { await loadAdminPanel(); return; }
+  } catch { adminSetupRequired = false; }
+  $('#signinForm').classList.add('hidden');
+  $('#signupForm').classList.add('hidden');
+  $('#studentForm').classList.add('hidden');
+  document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+  $('#adminFormTitle').textContent = adminSetupRequired ? 'Admin Setup' : 'Admin Login';
+  $('#adminFormHint').textContent = adminSetupRequired
+    ? 'First time only: enter the one-time setup code from the server settings and create your admin password.'
+    : 'Enter your admin password to manage all libraries on this device.';
+  $('#adminSetupCodeField').classList.toggle('hidden', !adminSetupRequired);
+  $('#adminConfirmField').classList.toggle('hidden', !adminSetupRequired);
+  $('#adminPasswordLabel').textContent = adminSetupRequired ? 'Create Admin Password (min 8)' : 'Admin Password';
+  $('#adminSubmitBtn').textContent = adminSetupRequired ? 'Set Up Admin & Open Panel' : 'Admin Login';
+  $('#adminForm').classList.remove('hidden');
+}
+$('#adminLoginBtn').addEventListener('click', openAdminForm);
+$('#adminBackBtn').addEventListener('click', () => {
+  $('#adminForm').classList.add('hidden');
+  document.querySelector('.tab[data-tab="signin"]').click();
+});
+
+$('#adminForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true; showAuthError('');
+  try {
+    if (adminSetupRequired) {
+      if (fd.get('password') !== fd.get('confirmPassword')) throw new Error('Passwords do not match.');
+      await api('/api/admin/setup', {
+        method: 'POST',
+        body: { setupCode: fd.get('setupCode'), password: fd.get('password'), confirmPassword: fd.get('confirmPassword') },
+      });
+    } else {
+      await api('/api/admin/signin', { method: 'POST', body: { password: fd.get('password') } });
+    }
+    e.target.reset();
+    await loadAdminPanel();
+  } catch (err) { showAuthError(err.message); } finally { btn.disabled = false; }
+});
+
+function renderAdminLibraries() {
+  const q = ($('#adminSearch').value || '').trim().toLowerCase();
+  const rows = adminLibraries.filter((l) => !q ||
+    [l.libraryName, l.ownerName, l.mobile].some((v) => String(v || '').toLowerCase().includes(q)));
+  $('#adminLibraries').innerHTML = rows.length ? `
+    <table><tr><th>Library</th><th>Owner</th><th>Mobile</th><th>Email</th><th>Students</th><th>Joined</th><th></th></tr>
+    ${rows.map((l) => `<tr>
+      <td><strong>${esc(l.libraryName)}</strong></td>
+      <td>${esc(l.ownerName)}</td>
+      <td>${esc(l.mobile)}</td>
+      <td>${esc(l.emailMasked || '—')}</td>
+      <td>${l.studentCount}</td>
+      <td>${l.createdAt ? esc(String(l.createdAt).slice(0, 10)) : '—'}</td>
+      <td><button type="button" class="danger-btn" data-remove-library="${esc(l.id)}"
+        data-library-name="${esc(l.libraryName)}" data-owner-name="${esc(l.ownerName)}">Remove</button></td>
+    </tr>`).join('')}</table>`
+    : '<p class="muted">No libraries found.</p>';
+  document.querySelectorAll('[data-remove-library]').forEach((btn) => btn.addEventListener('click', async () => {
+    const name = btn.dataset.libraryName;
+    const owner = btn.dataset.ownerName;
+    if (!confirm(`Remove "${name}" (${owner})?\n\nTheir account, library and all students will be deleted and they cannot sign in again. This cannot be undone.`)) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/admin/libraries/${encodeURIComponent(btn.dataset.removeLibrary)}`, { method: 'DELETE' });
+      await loadAdminPanel(`Removed "${name}".`);
+    } catch (err) {
+      const msg = $('#adminMsg');
+      msg.textContent = err.message;
+      msg.className = 'error';
+      btn.disabled = false;
+    }
+  }));
+}
+
+async function loadAdminPanel(message) {
+  const data = await api('/api/admin/libraries');
+  adminLibraries = data.libraries || [];
+  const msg = $('#adminMsg');
+  msg.textContent = message || '';
+  msg.className = message ? 'ok' : 'hidden';
+  renderAdminLibraries();
+  showView('admin');
+}
+$('#adminSearch').addEventListener('input', renderAdminLibraries);
+$('#adminRefresh').addEventListener('click', () => loadAdminPanel().catch((err) => alert(err.message)));
+$('#adminSignOut').addEventListener('click', async () => {
+  await api('/api/admin/signout', { method: 'POST' }).catch(() => {});
+  adminLibraries = [];
+  showView('auth');
+  document.querySelector('.tab[data-tab="signin"]').click();
+});
+$('#adminPasswordForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const msg = $('#adminPasswordMsg');
+  if (fd.get('newPassword') !== fd.get('confirmPassword')) { msg.textContent = 'Passwords do not match.'; return; }
+  try {
+    await api('/api/admin/change-password', {
+      method: 'POST',
+      body: { currentPassword: fd.get('currentPassword'), newPassword: fd.get('newPassword'), confirmPassword: fd.get('confirmPassword') },
+    });
+    msg.textContent = 'Admin password changed ✓';
+    e.target.reset();
+  } catch (err) { msg.textContent = err.message; }
+});
+
 /* ---------- Boot: restore existing session ---------- */
 (async function boot() {
   applyLang();
@@ -718,5 +837,10 @@ $('#modalBackdrop').addEventListener('click', (e) => { if (e.target === e.curren
     await loadStudentPortal();
     return;
   } catch { /* not signed in as student */ }
+  try {
+    await api('/api/admin/me');
+    await loadAdminPanel();
+    return;
+  } catch { /* not signed in as admin */ }
   showView('auth');
 })();
