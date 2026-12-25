@@ -3,12 +3,15 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/app');
 const { MemoryAdapter } = require('../src/db');
+const { computeFeeReminders, sanitiseWorkspace } = require('../src/workspace');
 
 let server;
 let base;
+let db;
 
 before(async () => {
-  server = createApp({ db: new MemoryAdapter(), env: { NODE_ENV: 'test', ADMIN_SETUP_CODE: 'test-setup-code-123456' } });
+  db = new MemoryAdapter();
+  server = createApp({ db, env: { NODE_ENV: 'test', ADMIN_SETUP_CODE: 'test-setup-code-123456' } });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -42,16 +45,33 @@ test('health endpoint', async () => {
   assert.equal(r.data.ok, true);
 });
 
-test('signup creates a real account, sets httpOnly cookie, default seats = 60', async () => {
+test('signup creates a PENDING account: no session, cannot sign in until admin approves', async () => {
   const r = await req('/api/auth/signup', { method: 'POST', body: ownerA });
   assert.equal(r.status, 201);
-  assert.match(r.setCookie, /HttpOnly/);
+  assert.equal(r.data.pending, true);
+  assert.equal(r.data.approvalStatus, 'pending');
+  assert.equal(r.data.account.approvalStatus, 'pending');
+  assert.ok(!r.setCookie.includes('loa_session='), 'pending signup must not start a session');
   assert.equal(r.data.account.mobile, '9876543210'); // normalised
   // Owner email/Gmail is hidden in every non-admin response.
   assert.equal(r.data.account.email, undefined);
   assert.ok(!JSON.stringify(r.data).includes('alpha@example.com'));
-  cookieA = r.cookie;
   accountA = r.data.account;
+
+  // Correct password but still pending -> 403, and library not in portal list.
+  const blocked = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'secret1' } });
+  assert.equal(blocked.status, 403);
+  assert.match(blocked.data.error, /admin approval/i);
+  const libsBefore = (await req('/api/libraries')).data.libraries;
+  assert.ok(!libsBefore.some((l) => l.libraryName === 'Alpha Study Library'));
+
+  // Admin approval (adapter-level here; admin API approval is tested below).
+  await db.updateAccountApproval(accountA.id, 'approved');
+  const login = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'secret1', keepSignedIn: true } });
+  assert.equal(login.status, 200);
+  assert.match(login.setCookie, /HttpOnly/);
+  assert.equal(login.data.account.approvalStatus, 'approved');
+  cookieA = login.cookie;
   const ws = await req('/api/workspace', { cookie: cookieA });
   assert.equal(ws.status, 200);
   assert.equal(ws.data.workspace.settings.totalSeats, 60);
@@ -97,11 +117,11 @@ test('unauthenticated data access rejected', async () => {
 test('workspace persistence + student ID assignment + attendance', async () => {
   const ws = (await req('/api/workspace', { cookie: cookieA })).data.workspace;
   ws.students.push({
-    name: 'Rahul Kumar', phone: '9812345678', email: '', seat: 5, shift: 'Morning',
-    fee: 1000, paidAmount: 600, dueDate: '2026-12-31', joinedDate: '2026-12-01',
+    name: 'Rahul Kumar', gender: 'boy', phone: '9812345678', email: '', seat: 5, shift: 'Morning',
+    fee: 1000, paidAmount: 600, dueDate: '2020-01-01', joinedDate: '2026-12-01',
   });
   ws.students.push({
-    name: 'Priya Singh', phone: '9812345679', email: '', seat: 6, shift: 'Full-Day',
+    name: 'Priya Singh', gender: 'girl', phone: '9812345679', email: '', seat: 6, shift: 'Full-Day',
     fee: 1500, paidAmount: 1500, dueDate: '', joinedDate: '2026-12-02',
   });
   ws.expenses.push({ title: 'Rent', category: 'Rent', amount: 20000, date: '2026-12-01' });
@@ -109,6 +129,9 @@ test('workspace persistence + student ID assignment + attendance', async () => {
   assert.equal(saved.status, 200);
   assert.equal(saved.data.workspace.students[0].studentId, 'STU-001');
   assert.equal(saved.data.workspace.students[1].studentId, 'STU-002');
+  // Gender saved (boy = red, girl = blue in the UI; owner colour choice).
+  assert.equal(saved.data.workspace.students[0].gender, 'boy');
+  assert.equal(saved.data.workspace.students[1].gender, 'girl');
 
   const ws2 = saved.data.workspace;
   ws2.attendance.push({ date: '2026-12-25', studentId: 'STU-001', status: 'present' });
@@ -120,18 +143,30 @@ test('workspace persistence + student ID assignment + attendance', async () => {
   const reloaded = await req('/api/workspace', { cookie: cookieA });
   assert.equal(reloaded.data.workspace.students.length, 2);
   assert.equal(reloaded.data.workspace.expenses[0].title, 'Rent');
+  // Auto fee reminders computed server-side: only Rahul (due + overdue).
+  assert.equal(reloaded.data.reminders.length, 1);
+  assert.equal(reloaded.data.reminders[0].studentId, 'STU-001');
+  assert.equal(reloaded.data.reminders[0].gender, 'boy');
+  assert.equal(reloaded.data.reminders[0].dueAmount, 400);
+  assert.equal(reloaded.data.reminders[0].overdue, true);
+  assert.ok(reloaded.data.reminders[0].daysOverdue > 0);
 });
 
 test('tenant isolation: owner B cannot see owner A data', async () => {
   const signupB = await req('/api/auth/signup', { method: 'POST', body: ownerB });
   assert.equal(signupB.status, 201);
-  cookieB = signupB.cookie;
+  assert.equal(signupB.data.pending, true);
+  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9123456780', password: 'secret2' } })).status, 403);
+  await db.updateAccountApproval(signupB.data.account.id, 'approved');
+  const loginB = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9123456780', password: 'secret2' } });
+  assert.equal(loginB.status, 200);
+  cookieB = loginB.cookie;
   const wsB = await req('/api/workspace', { cookie: cookieB });
   assert.equal(wsB.data.workspace.students.length, 0);
   assert.equal(wsB.data.workspace.settings.libraryName, 'Beta Library');
   // Writing as B does not touch A
   const ws = wsB.data.workspace;
-  ws.students.push({ name: 'B Student', phone: '9000000002', seat: 1, shift: 'Night', fee: 500, paidAmount: 0 });
+  ws.students.push({ name: 'B Student', gender: 'girl', phone: '9000000002', seat: 1, shift: 'Night', fee: 500, paidAmount: 0 });
   await req('/api/workspace', { method: 'PUT', cookie: cookieB, body: { workspace: ws } });
   const wsA = await req('/api/workspace', { cookie: cookieA });
   assert.equal(wsA.data.workspace.students.length, 2);
@@ -160,6 +195,7 @@ test('student portal: correct library + ID + mobile logs in, sees only own data'
   const me = await req('/api/student/me', { cookie: login.cookie });
   assert.equal(me.status, 200);
   assert.equal(me.data.student.name, 'Rahul Kumar');
+  assert.equal(me.data.student.gender, 'boy');
   assert.equal(me.data.student.seat, 5);
   assert.equal(me.data.student.dueAmount, 400);
   assert.equal(me.data.attendanceSummary.present, 1);
@@ -276,6 +312,11 @@ test('admin list: libraries, student counts, email masked only', async () => {
   assert.equal(alpha.studentCount, 2);
   assert.equal(beta.studentCount, 1);
   assert.ok(alpha.createdAt);
+  assert.equal(alpha.approvalStatus, 'approved');
+  assert.equal(beta.approvalStatus, 'approved');
+  assert.equal(alpha.monthlyFee, 0);
+  assert.equal(alpha.feeDue, false);
+  assert.equal(r.data.pendingCount, 0);
   assert.equal(alpha.emailMasked, 'a***@example.com');
   assert.ok(!JSON.stringify(r.data).includes('alpha@example.com'));
   assert.equal(alpha.email, undefined);
@@ -321,6 +362,161 @@ test('admin removes one library: owner locked out, other library unaffected', as
   assert.equal((await req(`/api/admin/libraries/${beta.id}`, { method: 'DELETE', cookie: adminCookie })).status, 404);
 });
 
+
+test('admin approval flow: pending owner cannot login, approve allows, reject blocks', async () => {
+  const ownerC = {
+    libraryName: 'Gamma Library', ownerName: 'Owner C',
+    mobile: '9000000011', email: '', password: 'secret3', confirmPassword: 'secret3',
+  };
+  const signupC = await req('/api/auth/signup', { method: 'POST', body: ownerC });
+  assert.equal(signupC.status, 201);
+  assert.equal(signupC.data.pending, true);
+  const idC = signupC.data.account.id;
+  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } })).status, 403);
+  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
+
+  const list = await req('/api/admin/libraries', { cookie: adminCookie });
+  assert.equal(list.data.pendingCount, 1);
+  assert.equal(list.data.libraries.find((l) => l.id === idC).approvalStatus, 'pending');
+
+  // Owner session cannot approve; only admin can.
+  const ownerLogin = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'newsecret' } });
+  assert.equal((await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', cookie: ownerLogin.cookie, body: {} })).status, 401);
+  assert.equal((await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', body: {} })).status, 401);
+
+  const approved = await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', cookie: adminCookie, body: {} });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.approvalStatus, 'approved');
+  const loginC = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } });
+  assert.equal(loginC.status, 200);
+  assert.ok((await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
+
+  // Reject after approval blocks login and kills the live session.
+  const rejected = await req(`/api/admin/libraries/${idC}/reject`, { method: 'POST', cookie: adminCookie, body: {} });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.approvalStatus, 'rejected');
+  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } })).status, 403);
+  assert.equal((await req('/api/workspace', { cookie: loginC.cookie })).status, 401);
+  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
+  // Student portal also blocked for a rejected library.
+  assert.equal((await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: idC, studentId: 'STU-001', mobile: '9000000011' },
+  })).status, 401);
+
+  // Clean up so later counts stay as before.
+  assert.equal((await req(`/api/admin/libraries/${idC}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
+});
+
+test('admin monthly owner fee: set, due, notify owner, mark paid/unpaid', async () => {
+  const ownerLogin = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'newsecret' } });
+  assert.equal(ownerLogin.status, 200);
+  const cookie = ownerLogin.cookie;
+
+  // Owner cannot set own fee / notify self.
+  assert.equal((await req(`/api/admin/libraries/${accountA.id}/monthly-fee`, { method: 'POST', cookie, body: { amount: 1 } })).status, 401);
+  assert.equal((await req(`/api/admin/libraries/${accountA.id}/notify`, { method: 'POST', cookie, body: {} })).status, 401);
+
+  const set = await req(`/api/admin/libraries/${accountA.id}/monthly-fee`, {
+    method: 'POST', cookie: adminCookie, body: { amount: 499 },
+  });
+  assert.equal(set.status, 200);
+  assert.equal(set.data.monthlyFee, 499);
+  assert.equal(set.data.feeDue, true);
+  assert.equal(set.data.feePaid, false);
+  assert.match(set.data.month, /^\d{4}-\d{2}$/);
+
+  const notify = await req(`/api/admin/libraries/${accountA.id}/notify`, {
+    method: 'POST', cookie: adminCookie, body: {},
+  });
+  assert.equal(notify.status, 201);
+  assert.match(notify.data.notification.message, /499/);
+  assert.equal(notify.data.notification.month, set.data.month);
+
+  // Owner sees the in-app notification + due banner data.
+  const notices = await req('/api/owner/notices', { cookie });
+  assert.equal(notices.status, 200);
+  assert.equal(notices.data.monthlyFee, 499);
+  assert.equal(notices.data.feeDue, true);
+  assert.equal(notices.data.unreadCount, 1);
+  assert.equal(notices.data.notifications.length, 1);
+  assert.match(notices.data.notifications[0].message, /Alpha Study Library/);
+  // Another tenant / anonymous cannot read them.
+  assert.equal((await req('/api/owner/notices')).status, 401);
+
+  await req('/api/owner/notices/read', { method: 'POST', cookie });
+  assert.equal((await req('/api/owner/notices', { cookie })).data.unreadCount, 0);
+
+  // Admin list shows fee due + last notification (read).
+  let alpha = (await req('/api/admin/libraries', { cookie: adminCookie })).data.libraries
+    .find((l) => l.id === accountA.id);
+  assert.equal(alpha.monthlyFee, 499);
+  assert.equal(alpha.feeDue, true);
+  assert.ok(alpha.lastNotification);
+  assert.ok(alpha.lastNotification.readAt);
+
+  // Mark paid -> no longer due for owner or admin.
+  const paid = await req(`/api/admin/libraries/${accountA.id}/fee-paid`, {
+    method: 'POST', cookie: adminCookie, body: { paid: true },
+  });
+  assert.equal(paid.status, 200);
+  assert.equal(paid.data.feePaid, true);
+  assert.equal(paid.data.feeDue, false);
+  const notices2 = await req('/api/owner/notices', { cookie });
+  assert.equal(notices2.data.feeDue, false);
+  assert.equal(notices2.data.feePaid, true);
+
+  // Mark unpaid -> due again; then paid again to leave a clean state.
+  const unpaid = await req(`/api/admin/libraries/${accountA.id}/fee-paid`, {
+    method: 'POST', cookie: adminCookie, body: { paid: false },
+  });
+  assert.equal(unpaid.data.feeDue, true);
+  await req(`/api/admin/libraries/${accountA.id}/fee-paid`, { method: 'POST', cookie: adminCookie, body: { paid: true } });
+  alpha = (await req('/api/admin/libraries', { cookie: adminCookie })).data.libraries
+    .find((l) => l.id === accountA.id);
+  assert.equal(alpha.feePaid, true);
+  assert.equal(alpha.feeDue, false);
+});
+
+test('existing/legacy owners default to approved (no lockout on migration)', async () => {
+  const legacyDb = new MemoryAdapter();
+  // Account inserted without approvalStatus = pre-feature production row.
+  const legacy = await legacyDb.createAccount({
+    id: 'legacy-1', libraryName: 'Legacy Library', ownerName: 'Old Owner',
+    mobile: '9000000099', email: null, passwordHash: 'x', createdAt: '2026-01-01T00:00:00.000Z',
+  });
+  assert.equal(legacy.approvalStatus, 'approved');
+  assert.equal(legacy.monthlyFee, 0);
+  const libs = await legacyDb.listLibraries();
+  assert.deepEqual(libs, [{ id: 'legacy-1', libraryName: 'Legacy Library' }]);
+});
+
+test('gender sanitising + reminder ordering (overdue first)', () => {
+  const account = { libraryName: 'L', ownerName: 'O' };
+  const ws = sanitiseWorkspace({
+    settings: {},
+    students: [
+      { name: 'No Gender', phone: '1', fee: 100, paidAmount: 0 },
+      { name: 'Girl One', gender: 'GIRL', phone: '2', fee: 100, paidAmount: 0 },
+      { name: 'Bad Gender', gender: 'other', phone: '3', fee: 100, paidAmount: 0 },
+    ],
+  }, account);
+  assert.equal(ws.students[0].gender, 'unknown'); // legacy backfill, neutral
+  assert.equal(ws.students[1].gender, 'girl');
+  assert.equal(ws.students[2].gender, 'unknown');
+
+  const reminders = computeFeeReminders([
+    { studentId: 'STU-001', name: 'Future', gender: 'boy', fee: 1000, paidAmount: 0, dueDate: '2026-02-01' },
+    { studentId: 'STU-002', name: 'Overdue Small', gender: 'girl', fee: 500, paidAmount: 0, dueDate: '2026-01-05' },
+    { studentId: 'STU-003', name: 'Overdue Older', gender: 'boy', fee: 300, paidAmount: 0, dueDate: '2026-01-01' },
+    { studentId: 'STU-004', name: 'No Date', gender: 'girl', fee: 2000, paidAmount: 0, dueDate: '' },
+    { studentId: 'STU-005', name: 'Paid', gender: 'boy', fee: 1000, paidAmount: 1000, dueDate: '2026-01-01' },
+  ], '2026-01-10');
+  assert.deepEqual(reminders.map((r) => r.studentId), ['STU-003', 'STU-002', 'STU-001', 'STU-004']);
+  assert.equal(reminders[0].overdue, true);
+  assert.equal(reminders[0].daysOverdue, 9);
+  assert.equal(reminders[2].overdue, false);
+});
+
 test('admin change password + sign out', async () => {
   assert.equal((await req('/api/admin/change-password', {
     method: 'POST', cookie: adminCookie, body: { currentPassword: 'nope', newPassword: 'adminpass2', confirmPassword: 'adminpass2' },
@@ -352,4 +548,512 @@ test('admin setup in production requires a strong ADMIN_SETUP_CODE', async () =>
       assert.equal(res.status, 503);
     } finally { srv.close(); }
   }
+});
+
+/* ---------- v2 upgrade ---------- */
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { FileAdapter, PgAdapter } = require('../src/db');
+const {
+  defaultWorkspace, computeAnalytics, computeFinance, calculateProRata, shiftsOverlap,
+} = require('../src/workspace');
+const { totpCode } = require('../src/security');
+
+test('v2 legacy migration: seat layout, default shifts, boy red / girl blue, secrets dropped', () => {
+  const account = { libraryName: 'Legacy', ownerName: 'Owner' };
+  const ws = sanitiseWorkspace({
+    settings: { totalSeats: 10, libraryName: 'Legacy' },
+    students: [{
+      name: 'Old Student', gender: 'male', phone: '9811111111', seat: 3, shift: 'Night',
+      fee: 800, paidAmount: 800, joinedDate: '2026-01-05',
+    }],
+    integrationSettings: {
+      whatsapp: { enabled: true, senderName: 'Lib', accessToken: 'SHOULD-NOT-STORE' },
+      razorpay: { enabled: true, keySecret: 'SHOULD-NOT-STORE' },
+    },
+  }, account);
+  assert.equal(ws.schemaVersion, 2);
+  assert.equal(ws.seatLayout.seats.length, 10);
+  assert.equal(ws.seatLayout.seats[2].id, 'SEAT-3');
+  assert.deepEqual(ws.shifts.map((s) => s.name),
+    ['Morning', 'Evening', 'Night', 'Full-Day', 'Exam Preparation', 'Custom']);
+  assert.equal(ws.shifts[0].startTime, '06:00');
+  assert.equal(ws.shifts[3].endTime, '23:59');
+  // Owner's colour choice: boy/male RED, girl/female BLUE.
+  assert.equal(ws.settings.seatColors.male, '#dc2626');
+  assert.equal(ws.settings.seatColors.female, '#2563eb');
+  assert.equal(ws.settings.seatColors.available, '#16a34a');
+  const st = ws.students[0];
+  assert.equal(st.gender, 'boy'); // 'male' normalised, value unchanged for UI
+  assert.equal(st.seat, 3);
+  assert.equal(st.seatId, 'SEAT-3');
+  assert.equal(st.shiftId, 'night');
+  assert.equal(st.admissionDate, '2026-01-05'); // alias of joinedDate
+  assert.equal(st.membershipStatus, 'active');
+  assert.deepEqual(st.history, []);
+  assert.ok(!JSON.stringify(ws).includes('SHOULD-NOT-STORE'));
+  assert.equal(ws.integrationSettings.whatsapp.senderName, 'Lib');
+
+  const fresh = defaultWorkspace(account);
+  assert.equal(fresh.seatLayout.seats.length, 60);
+  assert.equal(fresh.students.length, 0);
+
+  // Shift overlap: adjacent shifts share a seat, overlapping do not.
+  const byName = Object.fromEntries(ws.shifts.map((s) => [s.name, s]));
+  assert.equal(shiftsOverlap(byName.Morning, byName.Evening), false);
+  assert.equal(shiftsOverlap(byName.Morning, byName['Full-Day']), true);
+  assert.equal(shiftsOverlap(
+    { startTime: '22:00', endTime: '06:00' }, { startTime: '05:00', endTime: '07:00' }), true);
+
+  // Pro-rata: join 16 Jan, fee 3100, 31-day month -> 16 billable days.
+  const proRata = calculateProRata({ fee: 3100, admissionDate: '2026-01-16' });
+  assert.equal(proRata.billableDays, 16);
+  assert.equal(proRata.amount, 1600);
+  const withHoliday = calculateProRata({
+    fee: 3100, admissionDate: '2026-01-16', holidays: ['2026-01-26'],
+  });
+  assert.equal(withHoliday.billableDays, 15);
+  assert.equal(withHoliday.amount, 1500);
+});
+
+let cookieD; let accountD;
+const todayStr = new Date().toISOString().slice(0, 10);
+const thisMonth = todayStr.slice(0, 7);
+
+test('v2 expanded workspace + analytics from real data', async () => {
+  const signup = await req('/api/auth/signup', {
+    method: 'POST',
+    body: {
+      libraryName: 'Delta Library', ownerName: 'Owner D', mobile: '9000000022',
+      email: 'delta@example.com', password: 'secret4', confirmPassword: 'secret4',
+    },
+  });
+  assert.equal(signup.status, 201);
+  accountD = signup.data.account;
+  assert.equal(accountD.planId, null);
+  assert.equal(accountD.subscriptionStatus, 'active');
+  await db.updateAccountApproval(accountD.id, 'approved');
+  const login = await req('/api/auth/signin', {
+    method: 'POST', body: { identifier: '9000000022', password: 'secret4' },
+  });
+  assert.equal(login.status, 200);
+  cookieD = login.cookie;
+
+  const workspace = {
+    settings: {
+      libraryName: 'Delta Library', ownerName: 'Owner D', totalSeats: 10,
+      address: 'MG Road', contactPhone: '9000000022', rules: 'Keep silent',
+      timings: '6 AM - 11 PM', lateFeePerDay: 10, lateFeeGraceDays: 0,
+      proRata: { holidays: [], rounding: 'nearest', billingDays: 0 },
+    },
+    students: [
+      {
+        name: 'Delta Boy', gender: 'boy', phone: '9822222222', seat: 1, shift: 'Morning',
+        fee: 1000, paidAmount: 400, dueDate: '2020-01-01', admissionDate: todayStr,
+        dob: '2005-05-05', address: 'Hostel A', emergencyContact: 'Parent 9833333333',
+        securityDeposit: 500, whatsappConsent: true,
+      },
+      {
+        name: 'Delta Girl', gender: 'girl', phone: '9844444444', seat: 2, shift: 'Full-Day',
+        fee: 1500, paidAmount: 1500, admissionDate: todayStr,
+      },
+      {
+        name: 'Delta Inactive', gender: 'girl', phone: '9855555555', seat: 3, shift: 'Night',
+        fee: 900, paidAmount: 0, dueDate: '2020-01-01', membershipStatus: 'inactive',
+      },
+    ],
+    payments: [
+      { studentId: 'STU-001', amount: 400, method: 'UPI', date: todayStr, type: 'fee', status: 'paid' },
+      { studentId: 'STU-001', amount: 500, method: 'Cash', date: todayStr, type: 'security-deposit', status: 'paid' },
+    ],
+    incomeEntries: [{ title: 'Locker rent', category: 'Other', amount: 200, date: todayStr }],
+    expenses: [{ title: 'Electricity', category: 'Electricity', amount: 300, date: todayStr }],
+    broadcasts: [{ title: 'Welcome', message: 'Welcome to Delta Library', audience: 'all', type: 'announcement' }],
+  };
+  const saved = await req('/api/workspace', { method: 'PUT', cookie: cookieD, body: { workspace } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.workspace.schemaVersion, 2);
+  assert.equal(saved.data.workspace.students[0].emergencyContact, 'Parent 9833333333');
+  assert.equal(saved.data.workspace.students[0].securityDeposit, 500);
+  assert.equal(saved.data.workspace.payments[1].type, 'security-deposit');
+
+  const analytics = saved.data.analytics;
+  assert.equal(analytics.month, thisMonth);
+  assert.equal(analytics.kpis.totalSeats, 10);
+  assert.equal(analytics.kpis.occupiedSeats, 2); // inactive student not counted
+  assert.equal(analytics.kpis.availableSeats, 8);
+  assert.equal(analytics.kpis.activeStudents, 2);
+  assert.equal(analytics.kpis.admissionsThisMonth, 2);
+  assert.equal(analytics.kpis.dueCount, 1); // inactive excluded from reminders
+  assert.equal(analytics.finance.monthRevenue, 600); // 400 fee + 200 income, deposit excluded
+  assert.equal(analytics.finance.deposits, 500);
+  assert.equal(analytics.finance.monthExpenses, 300);
+  assert.equal(analytics.finance.netProfit, 300);
+  assert.equal(analytics.series.monthly.length, 12);
+  assert.ok(analytics.insights.some((i) => i.type === 'vacant-seats'));
+
+  const finance = computeFinance(saved.data.workspace, thisMonth);
+  assert.equal(finance.todayRevenue, 600);
+  const reminders = saved.data.reminders;
+  assert.equal(reminders.length, 1);
+  assert.equal(reminders[0].status, 'overdue');
+  assert.equal(reminders[0].partial, true);
+  assert.ok(reminders[0].lateFee > 0);
+  assert.equal(reminders[0].totalDue, reminders[0].dueAmount + reminders[0].lateFee);
+});
+
+test('v2 seat/shift conflict prevention returns 409', async () => {
+  const ws = (await req('/api/workspace', { cookie: cookieD })).data.workspace;
+  const conflict = structuredClone(ws);
+  conflict.students.push({
+    name: 'Clash Student', gender: 'boy', phone: '9866666666', seat: 1, shift: 'Full-Day',
+    fee: 1000, paidAmount: 0,
+  });
+  const clash = await req('/api/workspace', { method: 'PUT', cookie: cookieD, body: { workspace: conflict } });
+  assert.equal(clash.status, 409);
+  assert.match(clash.data.error, /Seat 1 conflict/);
+
+  // Same seat, adjacent non-overlapping shift (Morning -> Evening) is fine.
+  const adjacent = structuredClone(ws);
+  adjacent.students.push({
+    name: 'Evening Student', gender: 'girl', phone: '9877777777', seat: 1, shift: 'Evening',
+    fee: 700, paidAmount: 700,
+  });
+  const ok = await req('/api/workspace', { method: 'PUT', cookie: cookieD, body: { workspace: adjacent } });
+  assert.equal(ok.status, 200);
+
+  // Unavailable seat cannot be assigned to an active student.
+  const unavailable = structuredClone(ok.data.workspace);
+  unavailable.seatLayout.seats.find((seat) => seat.id === 'SEAT-5').status = 'unavailable';
+  unavailable.students.push({
+    name: 'Blocked Student', gender: 'boy', phone: '9888888888', seat: 5, shift: 'Morning',
+    fee: 700, paidAmount: 0,
+  });
+  const blocked = await req('/api/workspace', {
+    method: 'PUT', cookie: cookieD, body: { workspace: unavailable },
+  });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.error, /unavailable/);
+});
+
+test('v2 student chat isolation + owner reply/resolve + admin complaints', async () => {
+  const studentLogin = await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: accountD.id, studentId: 'STU-001', mobile: '9822222222' },
+  });
+  assert.equal(studentLogin.status, 200);
+  const me = await req('/api/student/me', { cookie: studentLogin.cookie });
+  assert.equal(me.status, 200);
+  assert.equal(me.data.branding.address, 'MG Road');
+  assert.equal(me.data.student.securityDeposit, 500);
+  assert.equal(me.data.paymentStatus.status, 'overdue');
+  assert.ok(me.data.broadcasts.some((b) => b.message.includes('Welcome to Delta')));
+  assert.ok(!JSON.stringify(me.data).includes('Delta Girl'));
+
+  const sent = await req('/api/student/messages', {
+    method: 'POST', cookie: studentLogin.cookie,
+    body: { subject: 'Fan not working', category: 'complaint', message: 'Fan near seat 1 is not working.' },
+  });
+  assert.equal(sent.status, 201);
+  const conversationId = sent.data.conversation.id;
+
+  // Another student sees nothing and cannot append to this conversation.
+  const otherLogin = await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: accountD.id, studentId: 'STU-002', mobile: '9844444444' },
+  });
+  assert.equal(otherLogin.status, 200);
+  const otherMessages = await req('/api/student/messages', { cookie: otherLogin.cookie });
+  assert.equal(otherMessages.data.conversations.length, 0);
+  assert.equal((await req('/api/student/messages', {
+    method: 'POST', cookie: otherLogin.cookie,
+    body: { conversationId, message: 'Trying to intrude' },
+  })).status, 404);
+
+  // Owner sees, replies, resolves.
+  const ownerList = await req('/api/owner/conversations', { cookie: cookieD });
+  assert.equal(ownerList.status, 200);
+  assert.equal(ownerList.data.openCount, 1);
+  const reply = await req(`/api/owner/conversations/${conversationId}/reply`, {
+    method: 'POST', cookie: cookieD, body: { message: 'Electrician will come tomorrow.' },
+  });
+  assert.equal(reply.status, 200);
+  assert.equal(reply.data.conversation.messages.at(-1).sender, 'owner');
+  const resolved = await req(`/api/owner/conversations/${conversationId}/resolve`, {
+    method: 'POST', cookie: cookieD, body: {},
+  });
+  assert.equal(resolved.data.conversation.status, 'resolved');
+
+  const studentView = await req('/api/student/messages', { cookie: studentLogin.cookie });
+  assert.equal(studentView.data.conversations[0].status, 'resolved');
+  assert.ok(JSON.stringify(studentView.data).includes('Electrician'));
+
+  // Admin complaints aggregate across libraries.
+  const adminLogin = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass2' } });
+  assert.equal(adminLogin.status, 200);
+  adminCookie = adminLogin.cookie;
+  const complaints = await req('/api/admin/complaints?category=complaint', { cookie: adminCookie });
+  assert.equal(complaints.status, 200);
+  assert.ok(complaints.data.complaints.some(
+    (c) => c.id === conversationId && c.libraryName === 'Delta Library'));
+  assert.equal((await req('/api/admin/complaints')).status, 401);
+});
+
+test('v2 admin plans, settings, announcement, overview, audit', async () => {
+  const plan = await req('/api/admin/plans', {
+    method: 'POST', cookie: adminCookie,
+    body: { name: 'Pro', monthlyFee: 999, maxSeats: 200, features: ['Analytics', 'WhatsApp'] },
+  });
+  assert.equal(plan.status, 201);
+  assert.equal(plan.data.plan.id, 'pro');
+
+  const assigned = await req(`/api/admin/libraries/${accountD.id}/plan`, {
+    method: 'POST', cookie: adminCookie, body: { planId: 'pro', subscriptionStatus: 'active' },
+  });
+  assert.equal(assigned.status, 200);
+  assert.equal(assigned.data.planId, 'pro');
+  assert.equal(assigned.data.monthlyFee, 999); // taken from the plan
+
+  const libraries = await req('/api/admin/libraries', { cookie: adminCookie });
+  const delta = libraries.data.libraries.find((l) => l.id === accountD.id);
+  assert.equal(delta.planId, 'pro');
+  assert.equal(delta.subscriptionStatus, 'active');
+  assert.equal(delta.seatCount, 10);
+  assert.equal(delta.activeStudentCount, 3);
+
+  const settingsPut = await req('/api/admin/settings', {
+    method: 'PUT', cookie: adminCookie,
+    body: {
+      settings: {
+        branding: { platformName: 'Library On Autopilot', supportEmail: 'help@example.com' },
+        integrations: { whatsapp: { enabled: true, accessToken: 'SHOULD-NOT-STORE' } },
+      },
+    },
+  });
+  assert.equal(settingsPut.status, 200);
+  assert.ok(!JSON.stringify(settingsPut.data).includes('SHOULD-NOT-STORE'));
+  assert.equal(settingsPut.data.settings.plans.length, 1); // plans preserved
+
+  const announcement = await req('/api/admin/announcements', {
+    method: 'POST', cookie: adminCookie,
+    body: { title: 'Holiday notice', message: 'Platform maintenance on Sunday.' },
+  });
+  assert.equal(announcement.status, 201);
+  assert.ok(announcement.data.recipients >= 2); // Alpha + Delta approved
+
+  const centre = await req('/api/owner/notifications', { cookie: cookieD });
+  assert.equal(centre.status, 200);
+  assert.ok(centre.data.notifications.some(
+    (n) => n.type === 'announcement' && n.message.includes('maintenance')));
+  assert.ok(centre.data.notifications.some((n) => n.type === 'fee-due')); // derived
+  assert.ok(centre.data.unreadCount >= 1);
+  await req('/api/owner/notifications/read', { method: 'POST', cookie: cookieD });
+
+  const overview = await req('/api/admin/overview', { cookie: adminCookie });
+  assert.equal(overview.status, 200);
+  assert.ok(overview.data.libraries.approved >= 2);
+  assert.ok(overview.data.students.total >= 5);
+  assert.ok(overview.data.revenue.expectedThisMonth >= 999);
+  assert.equal(overview.data.planDistribution.pro, 1);
+  assert.equal(overview.data.integrations.whatsapp.configured, false);
+
+  const audit = await req('/api/admin/audit?limit=100', { cookie: adminCookie });
+  assert.equal(audit.status, 200);
+  const actions = audit.data.audit.map((a) => a.action);
+  assert.ok(actions.includes('admin.plan.upsert'));
+  assert.ok(actions.includes('admin.announcement'));
+  assert.ok(actions.includes('admin.library.plan'));
+  assert.ok(audit.data.loginEvents.length > 0);
+  // Identifiers masked in login events; no full mobile/email, no passwords.
+  const auditJson = JSON.stringify(audit.data);
+  assert.ok(!auditJson.includes('9000000022'));
+  assert.ok(!auditJson.includes('delta@example.com'));
+  assert.ok(!auditJson.includes('secret4'));
+});
+
+test('v2 suspend blocks owner + student, reactivate restores', async () => {
+  const suspended = await req(`/api/admin/libraries/${accountD.id}/suspend`, {
+    method: 'POST', cookie: adminCookie, body: {},
+  });
+  assert.equal(suspended.status, 200);
+  assert.equal(suspended.data.approvalStatus, 'suspended');
+  assert.equal((await req('/api/workspace', { cookie: cookieD })).status, 401); // session killed
+  const blocked = await req('/api/auth/signin', {
+    method: 'POST', body: { identifier: '9000000022', password: 'secret4' },
+  });
+  assert.equal(blocked.status, 403);
+  assert.match(blocked.data.error, /suspended/i);
+  assert.equal((await req('/api/student/signin', {
+    method: 'POST', body: { libraryId: accountD.id, studentId: 'STU-001', mobile: '9822222222' },
+  })).status, 401);
+  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.id === accountD.id));
+
+  const reactivated = await req(`/api/admin/libraries/${accountD.id}/reactivate`, {
+    method: 'POST', cookie: adminCookie, body: {},
+  });
+  assert.equal(reactivated.data.approvalStatus, 'approved');
+  const login = await req('/api/auth/signin', {
+    method: 'POST', body: { identifier: '9000000022', password: 'secret4' },
+  });
+  assert.equal(login.status, 200);
+  cookieD = login.cookie;
+});
+
+test('v2 integrations: honest 503 when not configured, nothing simulated', async () => {
+  const status = await req('/api/integrations/status', { cookie: cookieD });
+  assert.equal(status.status, 200);
+  for (const key of ['whatsapp', 'razorpay', 'email', 'customDomain']) {
+    assert.equal(status.data.integrations[key].configured, false);
+    assert.equal(status.data.integrations[key].live, false);
+    assert.equal(status.data.integrations[key].status, 'not-configured');
+    assert.ok(status.data.integrations[key].requiredEnv.length > 0);
+  }
+  const wa = await req('/api/owner/whatsapp/send', {
+    method: 'POST', cookie: cookieD, body: { studentId: 'STU-001', message: 'Fee due' },
+  });
+  assert.equal(wa.status, 503);
+  assert.equal(wa.data.code, 'INTEGRATION_NOT_CONFIGURED');
+  assert.deepEqual(wa.data.requiredEnv, ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']);
+
+  const rz = await req('/api/owner/payments/razorpay/order', {
+    method: 'POST', cookie: cookieD, body: { amount: 1000 },
+  });
+  assert.equal(rz.status, 503);
+  assert.deepEqual(rz.data.requiredEnv, ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET']);
+
+  const reset = await req('/api/auth/password-reset/request', {
+    method: 'POST', body: { email: 'delta@example.com' },
+  });
+  assert.equal(reset.status, 503);
+  assert.deepEqual(reset.data.requiredEnv, ['RESEND_API_KEY', 'EMAIL_FROM']);
+});
+
+test('v2 password reset confirm: hashed one-time token, sessions killed', async () => {
+  const token = 'test-reset-token-value';
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  await db.createPasswordReset({
+    tokenHash, accountId: accountD.id,
+    expiresAt: new Date(Date.now() + 3600 * 1000).toISOString(),
+    createdAt: new Date().toISOString(),
+  });
+  assert.equal((await req('/api/auth/password-reset/confirm', {
+    method: 'POST', body: { token: 'wrong-token', newPassword: 'newsecret4' },
+  })).status, 400);
+  const ok = await req('/api/auth/password-reset/confirm', {
+    method: 'POST', body: { token, newPassword: 'newsecret4' },
+  });
+  assert.equal(ok.status, 200);
+  // Token is one-time.
+  assert.equal((await req('/api/auth/password-reset/confirm', {
+    method: 'POST', body: { token, newPassword: 'another123' },
+  })).status, 400);
+  assert.equal((await req('/api/workspace', { cookie: cookieD })).status, 401);
+  const login = await req('/api/auth/signin', {
+    method: 'POST', body: { identifier: '9000000022', password: 'newsecret4' },
+  });
+  assert.equal(login.status, 200);
+  cookieD = login.cookie;
+});
+
+test('v2 file adapter persists new state; pg adapter has method parity', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loa-test-'));
+  const file = path.join(dir, 'data.json');
+  const fileDb = new FileAdapter(file);
+  await fileDb.init();
+  await fileDb.createAccount({
+    id: 'file-1', libraryName: 'File Library', ownerName: 'F',
+    mobile: '9000000033', email: null, passwordHash: 'x',
+    planId: 'pro', subscriptionStatus: 'trial', createdAt: new Date().toISOString(),
+  });
+  await fileDb.setPlatformSettings({ branding: { platformName: 'X' }, plans: [] });
+  await fileDb.createAudit({ id: 'a1', action: 'test', actorType: 'admin', actorId: null, details: {} });
+  await fileDb.createPasswordReset({
+    tokenHash: 'hash1', accountId: 'file-1',
+    expiresAt: new Date(Date.now() + 60000).toISOString(), createdAt: new Date().toISOString(),
+  });
+  await fileDb.createAdmin({ passwordHash: 'x', createdAt: new Date().toISOString() });
+  await fileDb.updateAdminMfa({ mfaSecret: 'SECRET', mfaEnabled: true, recoveryCodeHashes: ['h1'] });
+  await fileDb.createNotification({
+    id: 'n1', accountId: 'file-1', message: 'hi', type: 'announcement', title: 'T',
+    createdAt: new Date().toISOString(),
+  });
+
+  const reloaded = new FileAdapter(file);
+  await reloaded.init();
+  const account = await reloaded.getAccountById('file-1');
+  assert.equal(account.planId, 'pro');
+  assert.equal(account.subscriptionStatus, 'trial');
+  assert.equal((await reloaded.getPlatformSettings()).branding.platformName, 'X');
+  assert.equal((await reloaded.listAudit(10))[0].action, 'test');
+  assert.equal((await reloaded.getPasswordReset('hash1')).accountId, 'file-1');
+  const admin = await reloaded.getAdmin();
+  assert.equal(admin.mfaEnabled, true);
+  assert.deepEqual(admin.recoveryCodeHashes, ['h1']);
+  assert.equal((await reloaded.listNotifications('file-1'))[0].type, 'announcement');
+  assert.equal(await reloaded.deleteAccount('file-1'), true);
+  assert.equal(await reloaded.getPasswordReset('hash1'), null); // cascade clean
+  fs.rmSync(dir, { recursive: true, force: true });
+
+  // Every Memory/File adapter method exists on the Postgres adapter.
+  const memoryMethods = Object.getOwnPropertyNames(MemoryAdapter.prototype)
+    .filter((name) => name !== 'constructor');
+  for (const name of memoryMethods) {
+    assert.equal(typeof PgAdapter.prototype[name], 'function', `PgAdapter missing ${name}`);
+  }
+});
+
+test('v2 admin MFA: setup, verify, signin requires code, recovery one-time, disable', async () => {
+  const setup = await req('/api/admin/mfa/setup', { method: 'POST', cookie: adminCookie, body: {} });
+  assert.equal(setup.status, 200);
+  assert.ok(setup.data.secret);
+  assert.match(setup.data.otpauthUri, /^otpauth:\/\/totp\//);
+  assert.equal((await req('/api/admin/mfa/verify', {
+    method: 'POST', cookie: adminCookie, body: { totp: '000000' },
+  })).status, 401);
+  const verify = await req('/api/admin/mfa/verify', {
+    method: 'POST', cookie: adminCookie, body: { totp: totpCode(setup.data.secret) },
+  });
+  assert.equal(verify.status, 200);
+  assert.equal(verify.data.mfaEnabled, true);
+  assert.equal(verify.data.recoveryCodes.length, 8);
+  const recoveryCode = verify.data.recoveryCodes[0];
+
+  await req('/api/admin/signout', { method: 'POST', cookie: adminCookie });
+  const noCode = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass2' } });
+  assert.equal(noCode.status, 401);
+  assert.equal(noCode.data.mfaRequired, true);
+  const withCode = await req('/api/admin/signin', {
+    method: 'POST', body: { password: 'adminpass2', totp: totpCode(setup.data.secret) },
+  });
+  assert.equal(withCode.status, 200);
+  adminCookie = withCode.cookie;
+
+  await req('/api/admin/signout', { method: 'POST', cookie: adminCookie });
+  const withRecovery = await req('/api/admin/signin', {
+    method: 'POST', body: { password: 'adminpass2', recoveryCode },
+  });
+  assert.equal(withRecovery.status, 200);
+  adminCookie = withRecovery.cookie;
+  await req('/api/admin/signout', { method: 'POST', cookie: adminCookie });
+  // Recovery code cannot be reused.
+  const reuse = await req('/api/admin/signin', {
+    method: 'POST', body: { password: 'adminpass2', recoveryCode },
+  });
+  assert.equal(reuse.status, 401);
+  assert.equal(reuse.data.mfaRequired, true);
+
+  const backIn = await req('/api/admin/signin', {
+    method: 'POST', body: { password: 'adminpass2', totp: totpCode(setup.data.secret) },
+  });
+  assert.equal(backIn.status, 200);
+  adminCookie = backIn.cookie;
+  const disabled = await req('/api/admin/mfa/disable', {
+    method: 'POST', cookie: adminCookie, body: { password: 'adminpass2' },
+  });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.data.mfaEnabled, false);
+  await req('/api/admin/signout', { method: 'POST', cookie: adminCookie });
+  const plain = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass2' } });
+  assert.equal(plain.status, 200);
+  adminCookie = plain.cookie;
 });

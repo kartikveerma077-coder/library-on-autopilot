@@ -71,4 +71,89 @@ function newId() {
   return crypto.randomUUID();
 }
 
-module.exports = { normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword, newSessionToken, hashToken, newId, safeEqualString, maskEmail };
+
+/* ---------------- TOTP (RFC 6238) + recovery codes, no deps ---------------- */
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+function base32Encode(buffer) {
+  let bits = 0; let value = 0; let out = '';
+  for (const byte of buffer) {
+    value = (value << 8) | byte; bits += 8;
+    while (bits >= 5) { out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+function base32Decode(secret) {
+  const clean = String(secret || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+  let bits = 0; let value = 0; const bytes = [];
+  for (const ch of clean) {
+    value = (value << 5) | BASE32_ALPHABET.indexOf(ch); bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  return Buffer.from(bytes);
+}
+function generateTotpSecret(bytes = 20) {
+  return base32Encode(crypto.randomBytes(bytes));
+}
+function totpCode(secret, timestampMs = Date.now(), { digits = 6, period = 30 } = {}) {
+  const counter = Math.floor(timestampMs / 1000 / period);
+  const counterBuffer = Buffer.alloc(8);
+  counterBuffer.writeBigUInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac('sha1', base32Decode(secret)).update(counterBuffer).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const binary = ((hmac[offset] & 0x7f) << 24) | (hmac[offset + 1] << 16)
+    | (hmac[offset + 2] << 8) | hmac[offset + 3];
+  return String(binary % (10 ** digits)).padStart(digits, '0');
+}
+function verifyTotp(secret, code, { window = 1, timestampMs = Date.now() } = {}) {
+  const candidate = String(code || '').replace(/\s/g, '');
+  if (!secret || !/^\d{6}$/.test(candidate)) return false;
+  for (let i = -window; i <= window; i += 1) {
+    const expected = totpCode(secret, timestampMs + i * 30000);
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(candidate))) return true;
+  }
+  return false;
+}
+function otpauthUri({ secret, account = 'admin', issuer = 'Library On Autopilot' } = {}) {
+  const label = encodeURIComponent(`${issuer}:${account}`);
+  const params = new URLSearchParams({
+    secret, issuer, algorithm: 'SHA1', digits: '6', period: '30',
+  });
+  return `otpauth://totp/${label}?${params.toString()}`;
+}
+function generateRecoveryCodes(count = 8) {
+  return Array.from({ length: count }, () => {
+    const raw = base32Encode(crypto.randomBytes(5)).slice(0, 8);
+    return `${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
+  });
+}
+function hashRecoveryCode(code) {
+  const normalised = String(code || '').toUpperCase().replace(/[^A-Z2-7]/g, '');
+  return crypto.createHash('sha256').update(normalised).digest('hex');
+}
+// Returns the index of the matching stored hash (so the caller can consume
+// that one-time code), or -1.
+function findRecoveryCodeIndex(code, hashes) {
+  if (!code || !Array.isArray(hashes)) return -1;
+  const candidate = Buffer.from(hashRecoveryCode(code), 'hex');
+  for (let i = 0; i < hashes.length; i += 1) {
+    try {
+      const stored = Buffer.from(String(hashes[i]), 'hex');
+      if (stored.length === candidate.length && crypto.timingSafeEqual(stored, candidate)) return i;
+    } catch { /* skip malformed hash */ }
+  }
+  return -1;
+}
+function verifyRecoveryCode(code, hashes) {
+  return findRecoveryCodeIndex(code, hashes) >= 0;
+}
+// Mask an identifier for audit/login logs: a***@example.com / ******3210.
+function maskIdentifier(identifier) {
+  const value = String(identifier || '').trim();
+  if (!value) return '';
+  if (value.includes('@')) return maskEmail(value);
+  const digits = value.replace(/\D/g, '');
+  if (digits.length >= 4) return `${'*'.repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+  return '***';
+}
+module.exports = { normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword, newSessionToken, hashToken, newId, safeEqualString, maskEmail, maskIdentifier, generateTotpSecret, totpCode, verifyTotp, otpauthUri, generateRecoveryCodes, hashRecoveryCode, findRecoveryCodeIndex, verifyRecoveryCode };

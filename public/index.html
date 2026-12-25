@@ -1,35 +1,45 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Library On Autopilot — Permanent Multi-Tenant SaaS Dashboard</title>
-<meta name="description" content="Library On Autopilot — study library seat map, fees, attendance and student portal.">
+<title>Library On Autopilot — Study Library SaaS Dashboard</title>
+<meta name="description" content="Library On Autopilot — study library seat map, fees, finance, attendance and student portal.">
 <meta property="og:title" content="Library On Autopilot">
-<meta property="og:description" content="Study library management: live seat map, fees, attendance and student portal.">
+<meta property="og:description" content="Study library management: live seat map, fees, finance, attendance and student portal.">
 <meta property="og:type" content="website">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-<!-- ============ AUTH / STUDENT PORTAL ============ -->
+<!-- ============ AUTH ============ -->
 <main id="authView" class="auth-wrap">
   <div class="auth-card">
-    <div class="lang-row" role="group" aria-label="Language">
-      <button type="button" class="lang-btn" data-lang="en">EN</button>
-      <button type="button" class="lang-btn" data-lang="hi">Hindi</button>
-      <button type="button" class="lang-btn" data-lang="hinglish">Hinglish</button>
+    <div class="auth-top">
+      <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
+      <div class="lang-row" role="group" aria-label="Language">
+        <button type="button" class="lang-btn" data-lang="en">EN</button>
+        <button type="button" class="lang-btn" data-lang="hi">Hindi</button>
+        <button type="button" class="lang-btn" data-lang="hinglish">Hinglish</button>
+      </div>
     </div>
-
     <div class="brand">
       <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="#1d4ed8" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#06b6d4" stroke-width="3.5"/></svg>
+        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#06b6d4" stroke-width="3.5"/></svg>
       </div>
       <h1>Library On Autopilot</h1>
-      <p class="subtitle">Permanent Multi-Tenant SaaS Dashboard</p>
+      <p class="subtitle">Premium Study Library Management</p>
+      <p class="legend-line" aria-label="Seat colours">
+        <span class="badge boy">♂ Boy · Red</span>
+        <span class="badge girl">♀ Girl · Blue</span>
+        <span class="badge available">✓ Available · Green</span>
+        <span class="badge reserved">◐ Reserved · Yellow</span>
+        <span class="badge unavailable">✕ Unavailable · Grey</span>
+      </p>
     </div>
 
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" aria-label="Sign in options">
       <button type="button" class="tab active" data-tab="signin" data-i18n="tabSignIn">Sign In</button>
       <button type="button" class="tab" data-tab="signup" data-i18n="tabSignUp">Naya Account Banao</button>
       <button type="button" class="tab" data-tab="student" data-i18n="tabStudent">Student Portal</button>
@@ -38,73 +48,67 @@
     <p id="authError" class="error hidden" role="alert"></p>
     <p id="authOk" class="ok hidden" role="status"></p>
 
-    <!-- Sign In -->
     <form id="signinForm" class="auth-form">
       <label><span data-i18n="identifier">Mobile Number or Email</span>
-        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com">
-      </label>
+        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
       <label><span data-i18n="password">Password</span>
-        <input name="password" type="password" autocomplete="current-password" required>
-      </label>
+        <input name="password" type="password" autocomplete="current-password" required></label>
       <label class="check"><input name="keepSignedIn" type="checkbox" checked>
-        <span data-i18n="keepSignedIn">Keep me signed in on this device</span>
-      </label>
+        <span data-i18n="keepSignedIn">Keep me signed in on this device</span></label>
       <button class="primary" type="submit" data-i18n="signInBtn">Library Mein Sign In Karo</button>
+      <p class="hint"><button type="button" id="forgotBtn" class="link-btn">Forgot password?</button></p>
     </form>
 
-    <!-- Create Account -->
+    <form id="forgotForm" class="auth-form hidden">
+      <h2 class="admin-title">Reset Password</h2>
+      <p class="hint">Enter your registered mobile or email. A reset link/code can only be sent if email/SMS is configured on the server — if it is not, you will see that clearly here.</p>
+      <label><span>Mobile Number or Email</span>
+        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
+      <button class="primary" type="submit">Request Password Reset</button>
+      <p class="hint"><button type="button" id="forgotBackBtn" class="link-btn">← Back to Sign In</button></p>
+    </form>
+
     <form id="signupForm" class="auth-form hidden">
       <label><span data-i18n="libraryName">Library Name</span>
-        <input name="libraryName" required maxlength="120" placeholder="e.g. Sharma Study Library">
-      </label>
+        <input name="libraryName" required maxlength="120" placeholder="e.g. Sharma Study Library"></label>
       <label><span data-i18n="ownerName">Owner Name</span>
-        <input name="ownerName" required maxlength="120" placeholder="Your full name">
-      </label>
+        <input name="ownerName" required maxlength="120" placeholder="Your full name"></label>
       <label><span data-i18n="mobile">Mobile Number</span>
-        <input name="mobile" required inputmode="tel" autocomplete="tel" placeholder="9876543210">
-      </label>
+        <input name="mobile" required inputmode="tel" autocomplete="tel" placeholder="9876543210"></label>
       <label><span data-i18n="emailOptional">Email (Optional)</span>
-        <input name="email" type="email" autocomplete="email" placeholder="you@email.com">
-      </label>
+        <input name="email" type="email" autocomplete="email" placeholder="you@email.com"></label>
       <label><span data-i18n="createPassword">Create Password (min 6)</span>
-        <input name="password" type="password" autocomplete="new-password" required minlength="6">
-      </label>
+        <input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
       <label><span data-i18n="confirmPassword">Confirm Password</span>
-        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6">
-      </label>
+        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6"></label>
       <button class="primary" type="submit" data-i18n="signUpBtn">Account Banao aur Shuru Karo</button>
+      <p class="hint">Account banane ke baad admin approval zaroori hai — approval ke baad hi sign in hoga. (Admin approval is required before you can sign in.)</p>
     </form>
 
-    <!-- Student Portal -->
     <form id="studentForm" class="auth-form hidden">
       <label><span data-i18n="selectLibrary">Select Library</span>
         <select name="libraryId" id="librarySelect" required>
           <option value="">— Select Library —</option>
-        </select>
-      </label>
+        </select></label>
       <label><span data-i18n="studentId">Student ID / Roll No</span>
-        <input name="studentId" required placeholder="STU-001" style="text-transform:uppercase">
-      </label>
+        <input name="studentId" required placeholder="STU-001" class="upper"></label>
       <label><span data-i18n="registeredMobile">Registered Mobile Number</span>
-        <input name="mobile" required inputmode="tel" placeholder="9876543210">
-      </label>
+        <input name="mobile" required inputmode="tel" placeholder="9876543210"></label>
       <button class="primary" type="submit" data-i18n="studentBtn">Student Portal Kholo</button>
       <p class="hint" data-i18n="studentHint">Your Student ID is given by your library owner (e.g. STU-001).</p>
     </form>
 
-    <!-- Admin (discreet) -->
     <form id="adminForm" class="auth-form hidden">
       <h2 id="adminFormTitle" class="admin-title">Admin Login</h2>
       <p class="hint" id="adminFormHint"></p>
       <label id="adminSetupCodeField" class="hidden"><span>One-time Setup Code</span>
-        <input name="setupCode" autocomplete="off" placeholder="Code from server settings">
-      </label>
+        <input name="setupCode" autocomplete="off" placeholder="Code from server settings"></label>
       <label><span id="adminPasswordLabel">Admin Password</span>
-        <input name="password" type="password" autocomplete="current-password" required>
-      </label>
+        <input name="password" type="password" autocomplete="current-password" required></label>
       <label id="adminConfirmField" class="hidden"><span>Confirm Admin Password</span>
-        <input name="confirmPassword" type="password" autocomplete="new-password">
-      </label>
+        <input name="confirmPassword" type="password" autocomplete="new-password"></label>
+      <label id="adminMfaField" class="hidden"><span>🔐 Authenticator Code (MFA)</span>
+        <input name="mfaCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code"></label>
       <button class="primary" type="submit" id="adminSubmitBtn">Admin Login</button>
       <p class="hint"><button type="button" id="adminBackBtn" class="link-btn">← Back to Sign In</button></p>
     </form>
@@ -113,82 +117,98 @@
 </main>
 
 <!-- ============ ADMIN PANEL ============ -->
-<main id="adminView" class="hidden">
-  <header class="topbar">
-    <div><strong>Admin Panel</strong> <span class="muted">· Library On Autopilot</span></div>
-    <button id="adminSignOut" class="ghost" type="button">Admin Sign Out</button>
-  </header>
-  <section class="page">
-    <div class="card">
-      <h2>All Libraries</h2>
-      <p class="muted">Remove a library owner to delete their account, library and students. They will not be able to sign in again.</p>
-      <div class="toolbar">
-        <input id="adminSearch" type="search" placeholder="Search library, owner or mobile…" aria-label="Search libraries">
-        <button id="adminRefresh" class="small-btn" type="button">Refresh</button>
+<main id="adminView" class="app-shell hidden">
+  <aside class="sidebar" aria-label="Admin navigation">
+    <div class="side-brand">🛡️ <strong>Admin Panel</strong><span>Library On Autopilot</span></div>
+    <nav class="sidenav" id="adminNav">
+      <button type="button" data-admin-section="overview" class="active">📊 Overview</button>
+      <button type="button" data-admin-section="pending">⏳ Pending <span id="adminPendingCount" class="badge pending hidden"></span></button>
+      <button type="button" data-admin-section="libraries">🏛️ Libraries</button>
+      <button type="button" data-admin-section="plans">💎 Plans</button>
+      <button type="button" data-admin-section="announcements">📣 Announcements</button>
+      <button type="button" data-admin-section="complaints">💬 Complaints / Support</button>
+      <button type="button" data-admin-section="audit">🧾 Audit / Login Activity</button>
+      <button type="button" data-admin-section="platform">⚙️ Platform &amp; Branding</button>
+      <button type="button" data-admin-section="integrations">🔌 Integrations</button>
+      <button type="button" data-admin-section="security">🔐 Security / MFA</button>
+    </nav>
+  </aside>
+  <div class="main-col">
+    <header class="topbar">
+      <div><strong>Admin Panel</strong> <span class="muted">· Library On Autopilot</span></div>
+      <div class="topbar-right">
+        <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
+        <button id="adminRefresh" class="ghost" type="button">↻ Refresh</button>
+        <button id="adminSignOut" class="ghost" type="button">Admin Sign Out</button>
       </div>
-      <p id="adminMsg" class="hidden" role="status"></p>
-      <div id="adminLibraries"></div>
-    </div>
-    <div class="card">
-      <h3>Change Admin Password</h3>
-      <form id="adminPasswordForm">
-        <label><span>Current Admin Password</span>
-          <input name="currentPassword" type="password" required autocomplete="current-password"></label>
-        <label><span>New Admin Password (min 8)</span>
-          <input name="newPassword" type="password" required minlength="8" autocomplete="new-password"></label>
-        <label><span>Confirm New Admin Password</span>
-          <input name="confirmPassword" type="password" required minlength="8" autocomplete="new-password"></label>
-        <button class="primary" type="submit">Change Admin Password</button>
-      </form>
-      <p id="adminPasswordMsg"></p>
-    </div>
-  </section>
+    </header>
+    <p id="adminMsg" class="hidden page-msg" role="status"></p>
+    <section class="page" id="adminContent" aria-live="polite"></section>
+  </div>
 </main>
 
-<!-- ============ STUDENT PORTAL VIEW ============ -->
+<!-- ============ STUDENT PORTAL ============ -->
 <main id="studentView" class="hidden">
   <header class="topbar">
     <div><strong id="studentLibraryName">Library</strong> <span class="muted">· Student Portal</span></div>
-    <button id="studentSignOut" class="ghost" type="button">Sign Out</button>
+    <div class="topbar-right">
+      <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
+      <button id="studentSignOut" class="ghost" type="button">Sign Out</button>
+    </div>
   </header>
   <section class="page" id="studentContent"></section>
 </main>
 
 <!-- ============ OWNER DASHBOARD ============ -->
-<main id="dashboardView" class="hidden">
-  <header class="topbar">
-    <div>
-      <strong id="dashLibraryName">Library</strong>
-      <span class="muted" id="dashOwnerName"></span>
-    </div>
-    <div class="topbar-right">
-      <span id="saveStatus" class="muted"></span>
-      <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
-    </div>
-  </header>
-  <nav class="sidenav" id="sidenav">
-    <button data-section="overview" class="active">Overview</button>
-    <button data-section="seats">Live Seat Map</button>
-    <button data-section="students">Students</button>
-    <button data-section="attendance">Attendance</button>
-    <button data-section="fees">Fees Due</button>
-    <button data-section="calculator">Pro-Rata Calculator</button>
-    <button data-section="expenses">Expenses</button>
-    <button data-section="broadcast">Broadcast</button>
-    <button data-section="receipts">Receipts</button>
-    <button data-section="settings">Settings &amp; Data</button>
-  </nav>
-  <section class="page" id="dashboardContent"></section>
+<main id="dashboardView" class="app-shell hidden">
+  <aside class="sidebar" aria-label="Owner navigation">
+    <div class="side-brand">📚 <strong id="sideLibraryName">Library</strong><span id="sideOwnerName"></span></div>
+    <nav class="sidenav" id="sidenav">
+      <button type="button" data-section="overview" class="active">📊 Overview</button>
+      <button type="button" data-section="seats">🪑 Seat Map</button>
+      <button type="button" data-section="students">🎓 Students</button>
+      <button type="button" data-section="shifts">🕐 Shifts</button>
+      <button type="button" data-section="attendance">✅ Attendance</button>
+      <button type="button" data-section="fees" id="feesNavBtn">💰 Fees &amp; Reminders</button>
+      <button type="button" data-section="finance">📈 Finance</button>
+      <button type="button" data-section="calculator">🧮 Pro-Rata</button>
+      <button type="button" data-section="broadcast">📣 Broadcast</button>
+      <button type="button" data-section="chat" id="chatNavBtn">💬 Chat / Complaints</button>
+      <button type="button" data-section="insights">💡 Insights</button>
+      <button type="button" data-section="notifications" id="notifNavBtn">🔔 Notifications</button>
+      <button type="button" data-section="receipts">🧾 Receipts</button>
+      <button type="button" data-section="settings">⚙️ Settings &amp; Data</button>
+    </nav>
+  </aside>
+  <div class="main-col">
+    <header class="topbar">
+      <div>
+        <strong id="dashLibraryName">Library</strong>
+        <span class="muted" id="dashOwnerName"></span>
+      </div>
+      <div class="topbar-right">
+        <span id="saveStatus" class="muted" role="status"></span>
+        <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
+        <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
+      </div>
+    </header>
+    <div class="page notice-page"><div id="ownerNotice"></div></div>
+    <section class="page" id="dashboardContent"></section>
+  </div>
 </main>
 
 <!-- Generic modal -->
 <div id="modalBackdrop" class="modal-backdrop hidden">
-  <div class="modal" role="dialog" aria-modal="true">
-    <h3 id="modalTitle"></h3>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h3 id="modalTitle"></h3>
+      <button type="button" class="ghost icon-btn" id="modalClose" aria-label="Close dialog">✕</button>
+    </div>
     <form id="modalForm"></form>
   </div>
 </div>
 
+<div id="printArea" class="hidden" aria-hidden="true"></div>
 <script src="/app.js"></script>
 </body>
 </html>
