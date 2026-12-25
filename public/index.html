@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Library On Autopilot — Permanent Multi-Tenant SaaS Dashboard</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<!-- ============ AUTH / STUDENT PORTAL ============ -->
+<main id="authView" class="auth-wrap">
+  <div class="auth-card">
+    <div class="lang-row" role="group" aria-label="Language">
+      <button type="button" class="lang-btn" data-lang="en">EN</button>
+      <button type="button" class="lang-btn" data-lang="hi">Hindi</button>
+      <button type="button" class="lang-btn" data-lang="hinglish">Hinglish</button>
+    </div>
+
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="#1d4ed8" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#06b6d4" stroke-width="3.5"/></svg>
+      </div>
+      <h1>Library On Autopilot</h1>
+      <p class="subtitle">Permanent Multi-Tenant SaaS Dashboard</p>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="signin" data-i18n="tabSignIn">Sign In</button>
+      <button type="button" class="tab" data-tab="signup" data-i18n="tabSignUp">Naya Account Banao</button>
+      <button type="button" class="tab" data-tab="student" data-i18n="tabStudent">Student Portal</button>
+    </div>
+
+    <p id="authError" class="error hidden" role="alert"></p>
+    <p id="authOk" class="ok hidden" role="status"></p>
+
+    <!-- Sign In -->
+    <form id="signinForm" class="auth-form">
+      <label><span data-i18n="identifier">Mobile Number or Email</span>
+        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com">
+      </label>
+      <label><span data-i18n="password">Password</span>
+        <input name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <label class="check"><input name="keepSignedIn" type="checkbox" checked>
+        <span data-i18n="keepSignedIn">Keep me signed in on this device</span>
+      </label>
+      <button class="primary" type="submit" data-i18n="signInBtn">Library Mein Sign In Karo</button>
+    </form>
+
+    <!-- Create Account -->
+    <form id="signupForm" class="auth-form hidden">
+      <label><span data-i18n="libraryName">Library Name</span>
+        <input name="libraryName" required maxlength="120" placeholder="e.g. Sharma Study Library">
+      </label>
+      <label><span data-i18n="ownerName">Owner Name</span>
+        <input name="ownerName" required maxlength="120" placeholder="Your full name">
+      </label>
+      <label><span data-i18n="mobile">Mobile Number</span>
+        <input name="mobile" required inputmode="tel" autocomplete="tel" placeholder="9876543210">
+      </label>
+      <label><span data-i18n="emailOptional">Email (Optional)</span>
+        <input name="email" type="email" autocomplete="email" placeholder="you@email.com">
+      </label>
+      <label><span data-i18n="createPassword">Create Password (min 6)</span>
+        <input name="password" type="password" autocomplete="new-password" required minlength="6">
+      </label>
+      <label><span data-i18n="confirmPassword">Confirm Password</span>
+        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6">
+      </label>
+      <button class="primary" type="submit" data-i18n="signUpBtn">Account Banao aur Shuru Karo</button>
+    </form>
+
+    <!-- Student Portal -->
+    <form id="studentForm" class="auth-form hidden">
+      <label><span data-i18n="selectLibrary">Select Library</span>
+        <select name="libraryId" id="librarySelect" required>
+          <option value="">— Select Library —</option>
+        </select>
+      </label>
+      <label><span data-i18n="studentId">Student ID / Roll No</span>
+        <input name="studentId" required placeholder="STU-001" style="text-transform:uppercase">
+      </label>
+      <label><span data-i18n="registeredMobile">Registered Mobile Number</span>
+        <input name="mobile" required inputmode="tel" placeholder="9876543210">
+      </label>
+      <button class="primary" type="submit" data-i18n="studentBtn">Student Portal Kholo</button>
+      <p class="hint" data-i18n="studentHint">Your Student ID is given by your library owner (e.g. STU-001).</p>
+    </form>
+  </div>
+</main>
+
+<!-- ============ STUDENT PORTAL VIEW ============ -->
+<main id="studentView" class="hidden">
+  <header class="topbar">
+    <div><strong id="studentLibraryName">Library</strong> <span class="muted">· Student Portal</span></div>
+    <button id="studentSignOut" class="ghost" type="button">Sign Out</button>
+  </header>
+  <section class="page" id="studentContent"></section>
+</main>
+
+<!-- ============ OWNER DASHBOARD ============ -->
+<main id="dashboardView" class="hidden">
+  <header class="topbar">
+    <div>
+      <strong id="dashLibraryName">Library</strong>
+      <span class="muted" id="dashOwnerName"></span>
+    </div>
+    <div class="topbar-right">
+      <span id="saveStatus" class="muted"></span>
+      <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
+    </div>
+  </header>
+  <nav class="sidenav" id="sidenav">
+    <button data-section="overview" class="active">Overview</button>
+    <button data-section="seats">Live Seat Map</button>
+    <button data-section="students">Students</button>
+    <button data-section="attendance">Attendance</button>
+    <button data-section="fees">Fees Due</button>
+    <button data-section="calculator">Pro-Rata Calculator</button>
+    <button data-section="expenses">Expenses</button>
+    <button data-section="broadcast">Broadcast</button>
+    <button data-section="receipts">Receipts</button>
+    <button data-section="settings">Settings &amp; Data</button>
+  </nav>
+  <section class="page" id="dashboardContent"></section>
+</main>
+
+<!-- Generic modal -->
+<div id="modalBackdrop" class="modal-backdrop hidden">
+  <div class="modal" role="dialog" aria-modal="true">
+    <h3 id="modalTitle"></h3>
+    <form id="modalForm"></form>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
