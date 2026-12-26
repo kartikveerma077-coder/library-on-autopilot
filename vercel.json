@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","crons":[{"path":"/api/cron/whatsapp-reminders","schedule":"30 3 * * *"}],"functions":{"api/index.js":{"includeFiles":"public/**"}},"rewrites":[{"destination":"/api/index.js","source":"/(.*)"}]}
+{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"api/index.js":{"includeFiles":"public/**"}},"rewrites":[{"destination":"/api/index.js","source":"/(.*)"}]}

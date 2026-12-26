@@ -10,7 +10,7 @@ const {
 } = require('./security');
 const {
   defaultWorkspace, sanitiseWorkspace, computeFeeReminders, computeAnalytics,
-  sanitiseWhatsappSchedule, normalizeWhatsappPhone, buildWhatsappQueue,
+  sanitiseWhatsappSchedule, buildWhatsappQueue,
   whatsappQueueStats,
 } = require('./workspace');
 
@@ -158,12 +158,11 @@ function createApp({ db, env = process.env } = {}) {
       },
       plans: [],
       integrations: {
-        whatsapp: { enabled: false, senderName: '', defaultTemplate: '' },
         razorpay: { enabled: false, displayName: '' },
         email: { enabled: false, fromName: '' },
         customDomain: '',
       },
-      templates: { whatsapp: [], email: [] },
+      templates: { email: [] },
     };
   }
   const SECRET_KEY = /(secret|token|password|passwd|api[-_]?key|access[-_]?key|private|credential|authorization)/i;
@@ -208,15 +207,12 @@ function createApp({ db, env = process.env } = {}) {
       branding[key] = typeof branding[key] === 'string' ? branding[key].slice(0, 500) : '';
     }
     const integrations = {
-      whatsapp: { ...base.integrations.whatsapp, ...((src.integrations || {}).whatsapp || {}) },
       razorpay: { ...base.integrations.razorpay, ...((src.integrations || {}).razorpay || {}) },
       email: { ...base.integrations.email, ...((src.integrations || {}).email || {}) },
       customDomain: typeof (src.integrations || {}).customDomain === 'string'
         ? src.integrations.customDomain.slice(0, 253) : base.integrations.customDomain,
     };
     const templates = {
-      whatsapp: Array.isArray((src.templates || {}).whatsapp)
-        ? src.templates.whatsapp.slice(0, 50) : base.templates.whatsapp,
       email: Array.isArray((src.templates || {}).email)
         ? src.templates.email.slice(0, 50) : base.templates.email,
     };
@@ -241,14 +237,6 @@ function createApp({ db, env = process.env } = {}) {
       requiredEnv,
     });
     return {
-      whatsapp: {
-        ...entry(has('WHATSAPP_ACCESS_TOKEN') && has('WHATSAPP_PHONE_NUMBER_ID'),
-          ['WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID']),
-        // Automatic reminders additionally need the cron secret; values
-        // themselves are never exposed, only presence.
-        cronConfigured: has('CRON_SECRET'),
-        templateConfigured: has('WHATSAPP_TEMPLATE_NAME'),
-      },
       razorpay: entry(has('RAZORPAY_KEY_ID') && has('RAZORPAY_KEY_SECRET'),
         ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET']),
       email: entry(has('RESEND_API_KEY') && has('EMAIL_FROM'),
@@ -832,9 +820,9 @@ function createApp({ db, env = process.env } = {}) {
     const byStatus = { pending: 0, approved: 0, rejected: 0, suspended: 0 };
     let totalStudents = 0; let totalSeats = 0; let activeStudents = 0;
     const planDistribution = {};
-    // WhatsApp reminder visibility for the admin: integration status plus
-    // queue totals across libraries (no student phones/names exposed).
-    const whatsappQueueTotals = { scheduled: 0, queued: 0, sent: 0, failed: 0, skipped: 0, cancelled: 0 };
+    // Simple WhatsApp reminder-list totals across libraries for the admin
+    // (no student phones/names exposed, nothing is sent by the server).
+    const whatsappQueueTotals = { scheduled: 0, skipped: 0, cancelled: 0 };
     let whatsappLibrariesEnabled = 0; let whatsappPendingDue = 0;
     for (const a of accounts) {
       byStatus[approvalStatusOf(a)] = (byStatus[approvalStatusOf(a)] || 0) + 1;
@@ -851,7 +839,7 @@ function createApp({ db, env = process.env } = {}) {
         const queue = Array.isArray(wa.queue) ? wa.queue : [];
         const stats = whatsappQueueStats(queue);
         for (const key of Object.keys(whatsappQueueTotals)) whatsappQueueTotals[key] += stats[key] || 0;
-        whatsappPendingDue += queue.filter((q) => (q.status === 'scheduled' || q.status === 'queued')
+        whatsappPendingDue += queue.filter((q) => q.status === 'scheduled'
           && Date.parse(q.scheduledFor) <= Date.now()).length;
         if (!a.seatCount) {
           totalSeats += (data.seatLayout && Array.isArray(data.seatLayout.seats))
@@ -901,8 +889,7 @@ function createApp({ db, env = process.env } = {}) {
       mfaEnabled: Boolean(adminRecord && adminRecord.mfaEnabled),
       integrations: integrationStatus(),
       whatsapp: {
-        integration: integrationStatus().whatsapp,
-        librariesWithScheduleEnabled: whatsappLibrariesEnabled,
+        librariesWithReminderListEnabled: whatsappLibrariesEnabled,
         queue: whatsappQueueTotals,
         pendingDue: whatsappPendingDue,
       },
@@ -1153,100 +1140,25 @@ function createApp({ db, env = process.env } = {}) {
     return account ? { account } : null;
   }
 
-  /* ---- WhatsApp fee reminders: schedule, queue, cron sender ----
-     Real sending only: an item becomes 'sent' solely after Meta's
-     WhatsApp Business Cloud API confirms with a message id. Without
-     WHATSAPP_ACCESS_TOKEN + WHATSAPP_PHONE_NUMBER_ID nothing is sent
-     or marked sent; the queue simply stays pending. */
-  function whatsappConfigured() {
-    return integrationStatus().whatsapp.configured;
-  }
-  // Shared provider call (single-send endpoint, retry, cron). Uses the
-  // global fetch at call time so tests can stub globalThis.fetch.
-  async function sendWhatsappMessage({ to, templateName, language, parameters, message }) {
-    const payload = templateName
-      ? {
-        messaging_product: 'whatsapp', to, type: 'template',
-        template: {
-          name: templateName,
-          language: { code: language || 'en' },
-          ...(Array.isArray(parameters) && parameters.length
-            ? {
-              components: [{
-                type: 'body',
-                parameters: parameters.slice(0, 20)
-                  .map((value) => ({ type: 'text', text: String(value).slice(0, 500) })),
-              }],
-            } : {}),
-        },
-      }
-      : { messaging_product: 'whatsapp', to, type: 'text', text: { body: message } };
-    try {
-      const response = await globalThis.fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(env.WHATSAPP_PHONE_NUMBER_ID.trim())}/messages`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN.trim()}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        });
-      const result = await response.json().catch(() => ({}));
-      if (response.ok && result.messages && result.messages[0]) {
-        return { ok: true, providerMessageId: String(result.messages[0].id || ''), error: '' };
-      }
-      return {
-        ok: false, providerMessageId: '',
-        error: (result.error && result.error.message)
-          ? String(result.error.message).slice(0, 500)
-          : `WhatsApp API returned ${response.status}.`,
-      };
-    } catch (err) {
-      return {
-        ok: false, providerMessageId: '',
-        error: `Could not reach WhatsApp API: ${String(err.message || err).slice(0, 300)}`,
-      };
-    }
-  }
-  function effectiveWhatsappTemplate(schedule) {
-    // Per-library template wins; WHATSAPP_TEMPLATE_NAME is the server-wide
-    // fallback. Template body parameters are sent in this order:
-    // {{1}} student name, {{2}} amount due, {{3}} due date, {{4}} library.
-    return {
-      templateName: schedule.templateName
-        || (typeof env.WHATSAPP_TEMPLATE_NAME === 'string' ? env.WHATSAPP_TEMPLATE_NAME.trim() : ''),
-      templateLanguage: schedule.templateName ? schedule.templateLanguage
-        : (typeof env.WHATSAPP_TEMPLATE_LANGUAGE === 'string' && env.WHATSAPP_TEMPLATE_LANGUAGE.trim()
-          ? env.WHATSAPP_TEMPLATE_LANGUAGE.trim() : schedule.templateLanguage),
-    };
-  }
-  function renderWhatsappMessage(schedule, vars) {
-    const template = schedule.messageTemplate
-      || 'Namaste {name}, aapki library fee ₹{amount} due hai. Due date: {dueDate}. Kripya jald jama kar dein. — {library}';
-    return template
-      .replaceAll('{name}', vars.studentName || '')
-      .replaceAll('{amount}', String(vars.amount ?? ''))
-      .replaceAll('{dueDate}', vars.dueDate || '')
-      .replaceAll('{library}', vars.libraryName || '')
-      .replaceAll('{studentId}', vars.studentId || '')
-      .slice(0, 4000);
-  }
+  /* ---- Simple WhatsApp fee reminders: date/time list only ----
+     The server only prepares the "aaj reminder bhejna hai" list from real
+     fee data. The owner taps the green WhatsApp button, WhatsApp opens
+     with the message ready, and the owner taps Send. */
   function whatsappRemindersPayload(data) {
     const queue = [...data.whatsapp.queue]
       .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
-    const integration = integrationStatus().whatsapp;
+    const now = Date.now();
     return {
       ok: true,
-      configured: integration.configured,
-      integration,
       schedule: data.whatsapp.schedule,
       queue,
-      next: queue.filter((q) => q.status === 'scheduled' || q.status === 'queued').slice(0, 50),
+      next: queue.filter((q) => q.status === 'scheduled').slice(0, 50),
+      today: queue.filter((q) => q.status === 'scheduled'
+        && Date.parse(q.scheduledFor) <= now).slice(0, 50),
       stats: whatsappQueueStats(queue),
     };
   }
-  // Regenerate the queue from current fee data; persist only on change.
+  // Regenerate the list from current fee data; persist only on change.
   async function refreshWhatsappQueue(account, data, now = new Date()) {
     const before = JSON.stringify(data.whatsapp.queue);
     data.whatsapp.queue = buildWhatsappQueue(data, now);
@@ -1259,59 +1171,6 @@ function createApp({ db, env = process.env } = {}) {
     const workspace = await loadWorkspace(account);
     return sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
   }
-  // Attempt one queue item now. Caller must have checked configuration.
-  // Re-validates consent/phone/due at send time; never marks sent
-  // without provider success. Mutates item + deliveryLog; caller saves.
-  async function attemptWhatsappQueueSend(account, data, item) {
-    const student = data.students.find((st) => st.studentId === item.studentId);
-    const reminder = computeFeeReminders(data).find((r) => r.studentId === item.studentId);
-    let reason = '';
-    if (!student) reason = 'student_removed';
-    else if ((student.membershipStatus || 'active') !== 'active') reason = 'inactive';
-    else if (!reminder || reminder.dueAmount <= 0) reason = 'no_due';
-    else if (!student.whatsappConsent) reason = 'no_consent';
-    else if (!normalizeWhatsappPhone(student.phone)) reason = 'invalid_phone';
-    const nowIso = new Date().toISOString();
-    if (reason) {
-      item.status = 'skipped'; item.reason = reason; item.updatedAt = nowIso;
-      return { ok: false, skipped: true, reason };
-    }
-    item.phone = normalizeWhatsappPhone(student.phone);
-    item.amount = reminder.totalDue;
-    item.attempts += 1;
-    const schedule = data.whatsapp.schedule;
-    const { templateName, templateLanguage } = effectiveWhatsappTemplate(schedule);
-    const libraryName = (data.settings && data.settings.libraryName) || account.libraryName || '';
-    const result = await sendWhatsappMessage({
-      to: item.phone,
-      templateName,
-      language: templateLanguage,
-      parameters: [student.name || item.studentName, String(item.amount), item.dueDate, libraryName],
-      message: renderWhatsappMessage(schedule, {
-        studentName: student.name || item.studentName, amount: item.amount,
-        dueDate: item.dueDate, libraryName, studentId: item.studentId,
-      }),
-    });
-    item.updatedAt = new Date().toISOString();
-    if (result.ok) {
-      item.status = 'sent';
-      item.providerMessageId = result.providerMessageId;
-      item.error = '';
-      item.reason = '';
-    } else {
-      item.status = 'failed';
-      item.error = result.error;
-    }
-    data.whatsapp.deliveryLog.push({
-      id: newId(), studentId: item.studentId, to: item.phone,
-      templateName, status: result.ok ? 'sent' : 'failed',
-      providerMessageId: result.providerMessageId, error: result.error,
-      createdAt: item.updatedAt,
-    });
-    data.whatsapp.deliveryLog = data.whatsapp.deliveryLog.slice(-1000);
-    return result;
-  }
-
   async function handleWhatsappRemindersGet(req, res) {
     const account = await requireOwner(req, res);
     if (!account) return;
@@ -1346,190 +1205,22 @@ function createApp({ db, env = process.env } = {}) {
     await db.saveWorkspace(account.id, data);
     return sendJson(res, 200, whatsappRemindersPayload(data));
   }
-  async function handleWhatsappQueueAction(req, res, itemId, action) {
+  // Owner taps "Is baar nahi" on one list item. Tenant-isolated: only this
+  // library's own list is searched.
+  async function handleWhatsappQueueCancel(req, res, itemId) {
     const account = await requireOwner(req, res);
     if (!account) return;
     const data = await loadOwnerData(account);
-    // Tenant isolation: only this library's own queue is searched.
     const item = data.whatsapp.queue.find((q) => q.id === itemId);
     if (!item) return fail(res, 404, 'Reminder not found.');
-    if (action === 'cancel') {
-      if (item.status === 'sent') {
-        return sendJson(res, 409, {
-          ...whatsappRemindersPayload(data), ok: false, item,
-          error: 'This reminder was already sent and cannot be cancelled.',
-        });
-      }
-      item.status = 'cancelled';
-      item.reason = 'owner_cancelled';
-      item.updatedAt = new Date().toISOString();
-      await db.saveWorkspace(account.id, data);
+    if (item.status === 'cancelled') {
       return sendJson(res, 200, { ...whatsappRemindersPayload(data), item });
     }
-    // retry
-    if (item.status === 'sent') {
-      return sendJson(res, 409, {
-        ...whatsappRemindersPayload(data), ok: false, item,
-        error: 'This reminder was already sent.',
-      });
-    }
-    if (!whatsappConfigured()) {
-      // Honest not-configured: queue it due-now for the cron once the
-      // WhatsApp credentials exist; do not pretend it was sent.
-      item.status = 'queued';
-      item.scheduledFor = new Date().toISOString();
-      item.reason = '';
-      item.updatedAt = item.scheduledFor;
-      await db.saveWorkspace(account.id, data);
-      const status = integrationStatus().whatsapp;
-      return sendJson(res, 503, {
-        ...whatsappRemindersPayload(data), ok: false, item,
-        error: 'WhatsApp is not configured on the server yet. The reminder is queued and will be sent by the automatic sender once WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are set. Nothing was sent.',
-        code: 'INTEGRATION_NOT_CONFIGURED',
-        requiredEnv: status.requiredEnv,
-      });
-    }
-    const result = await attemptWhatsappQueueSend(account, data, item);
+    item.status = 'cancelled';
+    item.reason = 'owner_cancelled';
+    item.updatedAt = new Date().toISOString();
     await db.saveWorkspace(account.id, data);
-    await audit('owner.whatsapp.retry', 'owner', account.id,
-      { status: item.status, studentId: item.studentId });
-    if (result.skipped) {
-      return sendJson(res, 422, {
-        ...whatsappRemindersPayload(data), ok: false, item,
-        error: `Reminder skipped: ${result.reason}.`, code: 'REMINDER_SKIPPED',
-      });
-    }
-    if (!result.ok) {
-      return sendJson(res, 502, {
-        ...whatsappRemindersPayload(data), ok: false, item,
-        error: result.error || 'WhatsApp send failed.',
-      });
-    }
     return sendJson(res, 200, { ...whatsappRemindersPayload(data), item });
-  }
-
-  // Cron sender (Vercel Cron / any scheduler): GET or POST with
-  // Authorization: Bearer <CRON_SECRET> or x-cron-secret header.
-  // Processes every approved library. Without WhatsApp credentials it
-  // regenerates queues, sends nothing, marks nothing sent, and returns
-  // 503 INTEGRATION_NOT_CONFIGURED with the pending count.
-  async function handleCronWhatsappReminders(req, res) {
-    const secret = typeof env.CRON_SECRET === 'string' ? env.CRON_SECRET.trim() : '';
-    if (!secret) {
-      return sendJson(res, 503, {
-        ok: false, code: 'CRON_NOT_CONFIGURED',
-        error: 'CRON_SECRET is not set on the server. Automatic WhatsApp reminders are disabled until it is configured.',
-      });
-    }
-    const auth = String(req.headers.authorization || '');
-    const presented = auth.toLowerCase().startsWith('bearer ')
-      ? auth.slice(7).trim() : String(req.headers['x-cron-secret'] || '').trim();
-    if (!presented || !safeEqualString(presented, secret)) {
-      return sendJson(res, 401, { ok: false, code: 'CRON_UNAUTHORIZED', error: 'Invalid cron secret.' });
-    }
-    const now = new Date();
-    const configured = whatsappConfigured();
-    const accounts = (await db.listAccountsForAdmin())
-      .filter((a) => approvalStatusOf(a) === 'approved');
-    let sent = 0; let failed = 0; let skipped = 0; let pending = 0; let attempted = 0;
-    const MAX_SENDS_PER_RUN = 200;
-    const libraries = [];
-    for (const account of accounts) {
-      const workspace = await loadWorkspace(account);
-      const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-      const before = JSON.stringify(data.whatsapp);
-      data.whatsapp.queue = buildWhatsappQueue(data, now);
-      let libSent = 0; let libFailed = 0; let libSkipped = 0;
-      if (configured && data.whatsapp.schedule.enabled) {
-        const due = data.whatsapp.queue
-          .filter((q) => (q.status === 'scheduled' || q.status === 'queued')
-            && Date.parse(q.scheduledFor) <= now.getTime())
-          .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
-        for (const item of due) {
-          if (attempted >= MAX_SENDS_PER_RUN) break;
-          attempted += 1;
-          const result = await attemptWhatsappQueueSend(account, data, item);
-          if (result.ok) { sent += 1; libSent += 1; }
-          else if (result.skipped) { skipped += 1; libSkipped += 1; }
-          else { failed += 1; libFailed += 1; }
-        }
-      }
-      const libPending = data.whatsapp.queue.filter(
-        (q) => (q.status === 'scheduled' || q.status === 'queued')
-          && Date.parse(q.scheduledFor) <= now.getTime()).length;
-      pending += libPending;
-      if (JSON.stringify(data.whatsapp) !== before) {
-        await db.saveWorkspace(account.id, data);
-      }
-      libraries.push({
-        libraryId: account.id, libraryName: account.libraryName,
-        scheduleEnabled: data.whatsapp.schedule.enabled,
-        sent: libSent, failed: libFailed, skipped: libSkipped, pending: libPending,
-        stats: whatsappQueueStats(data.whatsapp.queue),
-      });
-    }
-    await audit('cron.whatsapp-reminders', 'cron', null,
-      { configured, sent, failed, skipped, pending, libraries: libraries.length });
-    if (!configured) {
-      return sendJson(res, 503, {
-        ok: false, code: 'INTEGRATION_NOT_CONFIGURED',
-        error: 'WhatsApp Business API is not configured (WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID). Queues were regenerated; nothing was sent or marked sent.',
-        processed: 0, sent: 0, failed: 0, skipped: 0,
-        pending, libraries,
-      });
-    }
-    return sendJson(res, 200, {
-      ok: true, processed: sent + failed + skipped,
-      sent, failed, skipped, pending, libraries,
-    });
-  }
-
-  // Existing single-send endpoint (POST /api/owner/whatsapp/send and,
-  // for backward compatibility, POST /api/owner/whatsapp/reminders).
-  async function handleWhatsappSend(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const status = integrationStatus().whatsapp;
-    if (!status.configured) return integrationNotConfigured(res, 'WhatsApp', status);
-    const body = await readBody(req);
-    const data = await loadOwnerData(account);
-    let student = null;
-    if (body.studentId) {
-      student = data.students.find(
-        (st) => st.studentId === String(body.studentId).toUpperCase()) || null;
-      if (!student) return fail(res, 404, 'Student not found.');
-      if (!student.whatsappConsent) {
-        return fail(res, 403, 'This student has not given WhatsApp consent. Enable whatsappConsent for the student first.');
-      }
-    }
-    const toRaw = typeof body.to === 'string' && body.to.trim()
-      ? body.to : (student ? student.phone : '');
-    const toIntl = normalizeWhatsappPhone(toRaw || '');
-    if (!toIntl) return fail(res, 400, 'Enter a valid WhatsApp number.');
-    const templateName = typeof body.templateName === 'string' ? body.templateName.trim().slice(0, 120) : '';
-    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '';
-    if (!templateName && !message) return fail(res, 400, 'Provide a templateName (recommended) or a message.');
-    const result = await sendWhatsappMessage({
-      to: toIntl,
-      templateName,
-      language: typeof body.language === 'string' ? body.language.slice(0, 20) : 'en',
-      parameters: Array.isArray(body.parameters) ? body.parameters : [],
-      message,
-    });
-    const providerStatus = result.ok ? 'sent' : 'failed';
-    data.whatsapp.deliveryLog.push({
-      id: newId(), studentId: student ? student.studentId : null, to: toIntl,
-      templateName, status: providerStatus, providerMessageId: result.providerMessageId,
-      error: result.error, createdAt: new Date().toISOString(),
-    });
-    data.whatsapp.deliveryLog = data.whatsapp.deliveryLog.slice(-1000);
-    await db.saveWorkspace(account.id, data);
-    await audit('owner.whatsapp.send', 'owner', account.id,
-      { status: providerStatus, templateName, studentId: student ? student.studentId : null });
-    if (!result.ok) {
-      return sendJson(res, 502, { error: result.error || 'WhatsApp send failed.', status: 'failed' });
-    }
-    return sendJson(res, 200, { ok: true, status: 'sent', providerMessageId: result.providerMessageId });
   }
 
   async function handleRazorpayOrder(req, res, studentCtx = null) {
@@ -1589,10 +1280,12 @@ function createApp({ db, env = process.env } = {}) {
     const account = await requireOwner(req, res);
     if (!account) return;
     const status = integrationStatus()[name];
-    if (!status.configured) return integrationNotConfigured(res, name === 'whatsapp' ? 'WhatsApp' : 'Razorpay', status);
+    if (!status || !status.configured) {
+      return integrationNotConfigured(res, 'Razorpay', status || integrationStatus().razorpay);
+    }
     return sendJson(res, 200, {
       ok: true, configured: true, live: false, status: 'configured-unverified',
-      message: `${name === 'whatsapp' ? 'WhatsApp Business API' : 'Razorpay'} credentials are present on the server, but not yet verified with a real provider call. Send a real reminder/order to verify.`,
+      message: 'Razorpay credentials are present on the server, but not yet verified with a real provider call. Create a real order to verify.',
     });
   }
 
@@ -1869,9 +1562,6 @@ function createApp({ db, env = process.env } = {}) {
           if (!who) return;
           return sendJson(res, 200, { integrations: integrationStatus() });
         }
-        if (pathname === '/api/cron/whatsapp-reminders' && (req.method === 'GET' || req.method === 'POST')) {
-          return await handleCronWhatsappReminders(req, res);
-        }
         if (pathname === '/api/owner/whatsapp/reminders' && req.method === 'GET') {
           return await handleWhatsappRemindersGet(req, res);
         }
@@ -1881,18 +1571,13 @@ function createApp({ db, env = process.env } = {}) {
         if (pathname === '/api/owner/whatsapp/queue/refresh' && req.method === 'POST') {
           return await handleWhatsappQueueRefresh(req, res);
         }
-        const waQueueMatch = pathname.match(/^\/api\/owner\/whatsapp\/queue\/([^/]+)\/(retry|cancel)$/);
+        const waQueueMatch = pathname.match(/^\/api\/owner\/whatsapp\/queue\/([^/]+)\/cancel$/);
         if (waQueueMatch && req.method === 'POST') {
-          return await handleWhatsappQueueAction(
-            req, res, decodeURIComponent(waQueueMatch[1]), waQueueMatch[2]);
-        }
-        if ((pathname === '/api/owner/whatsapp/send' || pathname === '/api/owner/whatsapp/reminders') && req.method === 'POST') {
-          return await handleWhatsappSend(req, res);
+          return await handleWhatsappQueueCancel(req, res, decodeURIComponent(waQueueMatch[1]));
         }
         if (pathname === '/api/owner/payments/razorpay/order' && req.method === 'POST') {
           return await handleRazorpayOrder(req, res);
         }
-        if (pathname === '/api/owner/whatsapp/test' && req.method === 'POST') return await handleIntegrationTest(req, res, 'whatsapp');
         if (pathname === '/api/owner/razorpay/test' && req.method === 'POST') return await handleIntegrationTest(req, res, 'razorpay');
         if (pathname === '/api/student/razorpay/order' && req.method === 'POST') {
           const ctx = await requireStudent(req, res);
@@ -1921,16 +1606,15 @@ function createApp({ db, env = process.env } = {}) {
           // sanitiseWorkspace throws 409 on seat/shift conflicts and on
           // assigning an unavailable seat.
           const clean = sanitiseWorkspace(body.workspace, account);
-          // WhatsApp schedule/queue/deliveryLog are server-owned (changed
-          // via /api/owner/whatsapp/* and the cron sender). Preserving the
-          // stored copies stops a stale browser tab from resurrecting an
-          // already-sent reminder or wiping the delivery history.
+          // WhatsApp reminder schedule/list are server-owned (changed via
+          // /api/owner/whatsapp/*). Preserving the stored copies stops a
+          // stale browser tab from resurrecting a cancelled reminder.
           const existingWs = await loadWorkspace(account);
           const existingWa = sanitiseWorkspace(
             existingWs.data, account, { validateConflicts: false }).whatsapp;
           clean.whatsapp.schedule = existingWa.schedule;
           clean.whatsapp.queue = existingWa.queue;
-          clean.whatsapp.deliveryLog = existingWa.deliveryLog;
+          clean.whatsapp.deliveryLog = [];
           const saved = await db.saveWorkspace(account.id, clean);
           return sendJson(res, 200, {
             workspace: saved.data, version: saved.version, updatedAt: saved.updatedAt,

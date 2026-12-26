@@ -280,7 +280,6 @@ function defaultIntegrationSettings() {
   // Non-secret configuration only. API keys/tokens live in server env vars
   // and are never stored in the workspace.
   return {
-    whatsapp: { enabled: false, senderName: '', defaultTemplate: '' },
     razorpay: { enabled: false, displayName: '' },
     email: { enabled: false, fromName: '' },
     customDomain: '',
@@ -289,13 +288,8 @@ function defaultIntegrationSettings() {
 function sanitiseIntegrationSettings(input) {
   const s = obj(input);
   const base = defaultIntegrationSettings();
-  const wa = obj(s.whatsapp); const rz = obj(s.razorpay); const em = obj(s.email);
+  const rz = obj(s.razorpay); const em = obj(s.email);
   return {
-    whatsapp: {
-      enabled: bool(wa.enabled, base.whatsapp.enabled),
-      senderName: str(wa.senderName, 120),
-      defaultTemplate: str(wa.defaultTemplate, 120),
-    },
     razorpay: { enabled: bool(rz.enabled, false), displayName: str(rz.displayName, 120) },
     email: { enabled: bool(em.enabled, false), fromName: str(em.fromName, 120) },
     customDomain: str(s.customDomain, 253).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
@@ -527,13 +521,13 @@ function sanitiseAuditLog(input) {
   }).filter((a) => a.action);
 }
 
-/* ---------------- WhatsApp reminders: schedule + queue ----------------
+/* ---------------- Simple WhatsApp reminders: date/time list ----------------
  * workspace.whatsapp.schedule / .queue are server-owned (the owner PUT
  * /api/workspace handler preserves the stored copies; schedule changes go
- * through POST /api/owner/whatsapp/schedule). Nothing here sends anything:
- * sending happens only in the cron/retry handlers via the real Meta
- * WhatsApp Business Cloud API, and an item is 'sent' only after the
- * provider confirms. */
+ * through POST /api/owner/whatsapp/schedule). This only prepares a
+ * "aaj reminder bhejna hai" list from real fee data. The owner taps the
+ * green WhatsApp button, WhatsApp opens with the message ready, and the
+ * owner taps Send. The server never sends a WhatsApp message itself. */
 const DEFAULT_WHATSAPP_SCHEDULE = {
   enabled: false,
   sendTime: '09:00',
@@ -542,11 +536,9 @@ const DEFAULT_WHATSAPP_SCHEDULE = {
   onDueDate: true,
   overdueRepeatDays: 3,
   maxReminders: 5,
-  templateName: '',
-  templateLanguage: 'en',
   messageTemplate: '',
 };
-const WHATSAPP_QUEUE_STATUSES = ['scheduled', 'queued', 'sent', 'failed', 'skipped', 'cancelled'];
+const WHATSAPP_QUEUE_STATUSES = ['scheduled', 'skipped', 'cancelled'];
 
 function validTimezone(v) {
   const tz = str(v, 64);
@@ -575,9 +567,6 @@ function sanitiseWhatsappSchedule(input) {
       Math.round(num(s.overdueRepeatDays, d.overdueRepeatDays)) || d.overdueRepeatDays)),
     maxReminders: Math.min(20, Math.max(1,
       Math.round(num(s.maxReminders, d.maxReminders)) || d.maxReminders)),
-    // Template names are Meta identifiers (lowercase/underscore); keep as typed.
-    templateName: str(s.templateName, 120),
-    templateLanguage: str(s.templateLanguage, 20) || d.templateLanguage,
     messageTemplate: str(s.messageTemplate, 2000),
   };
 }
@@ -596,17 +585,20 @@ function sanitiseWhatsappQueue(input) {
       dueDate: dateOrEmpty(q.dueDate),
       amount: money(q.amount),
       scheduledFor: isoOr(q.scheduledFor),
-      status: WHATSAPP_QUEUE_STATUSES.includes(q.status) ? q.status : 'scheduled',
+      // Legacy migration: old automatic-send history is ignored (dropped
+      // below); an old 'queued' item simply becomes a list item again.
+      status: q.status === 'queued' ? 'scheduled'
+        : WHATSAPP_QUEUE_STATUSES.includes(q.status) ? q.status : 'scheduled',
+      legacyStatus: str(q.status, 20),
       reason: str(q.reason, 120),
       kind: ['before', 'due', 'overdue', 'catchup'].includes(q.kind) ? q.kind : '',
-      attempts: Math.min(100, Math.max(0, Math.round(num(q.attempts, 0)))),
-      providerMessageId: str(q.providerMessageId, 120),
-      error: str(q.error, 500),
       reminderKey: str(q.reminderKey, 200),
       createdAt: isoOr(q.createdAt) || new Date().toISOString(),
       updatedAt: isoOr(q.updatedAt) || isoOr(q.createdAt) || new Date().toISOString(),
     };
-  }).filter((q) => q.studentId && q.scheduledFor)
+  }).filter((q) => q.studentId && q.scheduledFor
+      && !['sent', 'failed'].includes(q.legacyStatus))
+    .map(({ legacyStatus, ...q }) => q)
     .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
 }
 
@@ -712,19 +704,7 @@ function sanitiseWhatsapp(input) {
         category: str(t.category, 60) || 'utility',
       };
     }).filter((t) => t.name),
-    deliveryLog: arr(w.deliveryLog, 1000).map((item) => {
-      const d = obj(item);
-      return {
-        id: str(d.id, 64) || randId('wa'),
-        studentId: str(d.studentId, 32).toUpperCase() || null,
-        to: str(d.to, 32),
-        templateName: str(d.templateName, 120),
-        status: ['sent', 'failed', 'queued'].includes(d.status) ? d.status : 'sent',
-        providerMessageId: str(d.providerMessageId, 120),
-        error: str(d.error, 500),
-        createdAt: isoOr(d.createdAt) || new Date().toISOString(),
-      };
-    }),
+    deliveryLog: [], // legacy field kept empty; simple WhatsApp has no delivery log
     schedule: sanitiseWhatsappSchedule(w.schedule),
     queue: sanitiseWhatsappQueue(w.queue),
   };
@@ -911,14 +891,14 @@ function computeFeeReminders(studentsOrWorkspace, todayStr, settingsArg) {
 
 /* ---------------- WhatsApp reminder queue builder ----------------
  * Regenerates workspace.whatsapp.queue from real fee/due data, merging
- * with the existing queue so refresh/cron reruns never duplicate or
- * resend: identity is reminderKey = studentId|dueDate|scheduledDate
+ * with the existing list so refreshes never duplicate an item:
+ * identity is reminderKey = studentId|dueDate|scheduledDate
  * (amount deliberately excluded — a part-payment updates the pending
  * item's amount instead of creating a second reminder for the same day).
  *
  * Rules:
  * - Schedule disabled: pending items are cancelled (schedule_disabled),
- *   history (sent/failed/skipped/cancelled) is kept, nothing new added.
+ *   skipped/cancelled items are kept, nothing new added.
  * - Only active students with fee due > 0 and a dueDate get reminders.
  *   Paid-up / inactive students get no new item (a pending item is
  *   cancelled with reason no_due / inactive); they are not recorded as
@@ -927,11 +907,10 @@ function computeFeeReminders(studentsOrWorkspace, todayStr, settingsArg) {
  *   student per due cycle with reason no_consent / invalid_phone /
  *   no_due_date. If the student later becomes eligible, that item is
  *   revived to scheduled on the next refresh.
- * - maxReminders caps sent+pending+failed per student per due cycle.
- * - Missed candidates (schedule enabled late, cron down, long overdue)
- *   collapse into ONE catch-up item for today at sendTime; the next
- *   reminders follow the normal overdue spacing. After a catch-up is
- *   sent, another is not created until overdueRepeatDays have passed.
+ * - maxReminders caps pending list items per student per due cycle.
+ * - Missed dates (list enabled late, long overdue) collapse into ONE
+ *   catch-up item for today at the chosen time ("aaj bhejna hai"); the
+ *   next reminders follow the normal overdue spacing.
  * Returns the new queue array (does not mutate the workspace). */
 function whatsappReminderKey(studentId, dueDate, scheduledDate) {
   return `${studentId}|${dueDate}|${scheduledDate}`;
@@ -946,7 +925,7 @@ function whatsappQueueId(reminderKey) {
   return `waq-${hash.toString(36)}`;
 }
 function whatsappQueueStats(queue) {
-  const stats = { scheduled: 0, queued: 0, sent: 0, failed: 0, skipped: 0, cancelled: 0 };
+  const stats = { scheduled: 0, skipped: 0, cancelled: 0 };
   for (const item of Array.isArray(queue) ? queue : []) {
     if (stats[item.status] !== undefined) stats[item.status] += 1;
   }
@@ -987,7 +966,7 @@ function buildWhatsappQueue(workspace, nowInput) {
   const revivedKeys = new Set();
   for (const item of existing) {
     const student = byId.get(item.studentId);
-    if (item.status === 'scheduled' || item.status === 'queued') {
+    if (item.status === 'scheduled') {
       if (!schedule.enabled) {
         keep({ ...item, status: 'cancelled', reason: 'schedule_disabled', updatedAt: nowIso });
         continue;
@@ -1022,7 +1001,7 @@ function buildWhatsappQueue(workspace, nowInput) {
       keep(item);
       continue;
     }
-    keep(item); // sent / failed / cancelled history is immutable here
+    keep(item); // cancelled items stay cancelled (owner said "is baar nahi")
   }
 
   if (schedule.enabled) {
@@ -1051,9 +1030,6 @@ function buildWhatsappQueue(workspace, nowInput) {
           status: 'skipped',
           reason: elig.reason,
           kind: '',
-          attempts: 0,
-          providerMessageId: '',
-          error: '',
           reminderKey: key,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -1061,8 +1037,7 @@ function buildWhatsappQueue(workspace, nowInput) {
         continue;
       }
 
-      const counted = mine.filter(
-        (q) => ['sent', 'scheduled', 'queued', 'failed'].includes(q.status)).length;
+      const counted = mine.filter((q) => q.status === 'scheduled').length;
       let slots = schedule.maxReminders - counted;
       if (slots <= 0) continue;
       const existingKeys = new Set(mine.map((q) => q.reminderKey));
@@ -1071,27 +1046,18 @@ function buildWhatsappQueue(workspace, nowInput) {
           whatsappReminderKey(student.studentId, student.dueDate, c.date)));
       const missed = candidates.filter((c) => Date.parse(c.scheduledFor) <= nowMs);
       const future = candidates.filter((c) => Date.parse(c.scheduledFor) > nowMs);
-      const pendingPastDue = mine.some((q) => ['scheduled', 'queued'].includes(q.status)
+      const pendingPastDue = mine.some((q) => q.status === 'scheduled'
         && Date.parse(q.scheduledFor) <= nowMs);
-      const lastSent = mine.filter((q) => q.status === 'sent')
-        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
       const toAdd = [];
       if (missed.length && !pendingPastDue && slots > 0) {
-        // Spacing after a sent reminder: overdue students wait
-        // overdueRepeatDays; a missed pre-due reminder may catch up
-        // the next day.
-        const spacingDays = student.dueDate < today ? schedule.overdueRepeatDays : 1;
-        const lastSentDate = lastSent
-          ? dateInTimezone(new Date(lastSent.updatedAt), schedule.timezone) : '';
-        if (!lastSent || daysBetween(lastSentDate, today) >= spacingDays) {
-          const latest = missed[missed.length - 1];
-          toAdd.push({
-            date: latest.date,
-            kind: 'catchup',
-            scheduledFor: zonedTimeToUtcIso(today, schedule.sendTime, schedule.timezone),
-          });
-          slots -= 1;
-        }
+        // One catch-up item for today: "aaj reminder bhejna hai".
+        const latest = missed[missed.length - 1];
+        toAdd.push({
+          date: latest.date,
+          kind: 'catchup',
+          scheduledFor: zonedTimeToUtcIso(today, schedule.sendTime, schedule.timezone),
+        });
+        slots -= 1;
       }
       for (const candidate of future) {
         if (slots <= 0) break;
@@ -1112,9 +1078,6 @@ function buildWhatsappQueue(workspace, nowInput) {
           status: 'scheduled',
           reason: '',
           kind: candidate.kind,
-          attempts: 0,
-          providerMessageId: '',
-          error: '',
           reminderKey: key,
           createdAt: nowIso,
           updatedAt: nowIso,

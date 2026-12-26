@@ -382,3 +382,84 @@ html[data-theme="dark"] .wa-centre-cta{border-color:#14532d}
     transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
 @media print{.mobile-nav,.quick-action{display:none!important}}
+
+/* ===== Simple WhatsApp + Students + Seats polish ===== */
+.wa-big{font-size:.95rem!important;padding:.6rem 1rem!important;border-radius:.7rem!important;font-weight:800!important}
+.wa-big-line{font-size:1.08rem}
+.call-btn{background:#eff6ff;border-color:#93c5fd;color:#1d4ed8}
+html[data-theme="dark"] .call-btn{background:#172554;color:#93c5fd;border-color:#1e40af}
+.student-summary,.seat-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:.7rem;margin:0 0 1rem}
+.summary-tile{display:flex;flex-direction:column;gap:.1rem;align-items:flex-start;text-align:left;
+  background:var(--surface);border:1px solid var(--line);border-top:4px solid var(--secondary);
+  border-radius:1rem;padding:.8rem .95rem;color:var(--ink);box-shadow:var(--shadow)}
+.summary-tile:hover{transform:translateY(-2px);border-color:var(--secondary)}
+.summary-tile strong{font-size:1.25rem}
+.summary-tile span{color:var(--muted);font-size:.84rem;font-weight:600}
+.summary-tile.boy{border-top-color:var(--seat-male)}
+.summary-tile.girl{border-top-color:var(--seat-female)}
+.summary-tile.paid{border-top-color:var(--green)}
+.summary-tile.due{border-top-color:var(--yellow)}
+.summary-tile.overdue{border-top-color:var(--red)}
+.student-tools{padding:1rem 1.2rem}
+.student-tools .toolbar{margin:.2rem 0 .7rem}
+.student-tools #studentSearch{flex:2 1 240px}
+.student-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:1rem}
+.student-card{background:var(--surface);border:1px solid var(--line);border-left:6px solid var(--grey);
+  border-radius:1.1rem;padding:1rem;box-shadow:var(--shadow);animation:rise-in .3s ease both;
+  transition:transform .16s ease,box-shadow .16s ease}
+.student-card:hover{transform:translateY(-3px);box-shadow:0 16px 34px rgba(15,23,42,.14)}
+.student-card.boy{border-left-color:var(--seat-male)}
+.student-card.girl{border-left-color:var(--seat-female)}
+.student-card.overdue{background:linear-gradient(135deg,var(--surface) 70%,rgba(220,38,38,.08))}
+.student-card.inactive{opacity:.72}
+.student-card-top{display:flex;gap:.7rem;align-items:flex-start}
+.student-avatar{flex:none;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;
+  font-weight:900;color:#fff;background:var(--grey);box-shadow:var(--shadow)}
+.student-avatar.boy{background:linear-gradient(135deg,#ef4444,var(--seat-male))}
+.student-avatar.girl{background:linear-gradient(135deg,#3b82f6,var(--seat-female))}
+.student-card-name{flex:1;min-width:0;display:flex;flex-direction:column}
+.student-card-name strong{overflow-wrap:anywhere}
+.student-meta{display:flex;gap:.45rem .9rem;flex-wrap:wrap;margin:.75rem 0;color:var(--muted);font-size:.9rem;font-weight:600}
+.student-money{display:flex;gap:.6rem;flex-wrap:wrap;background:var(--surface2);border:1px solid var(--line);
+  border-radius:.8rem;padding:.6rem .8rem;font-size:.92rem}
+.student-money .due-amount{color:var(--red);font-weight:900}
+.student-money .paid-amount{color:var(--green);font-weight:900}
+.student-quick{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:.5rem;margin-top:.8rem}
+.student-quick .small-btn{text-align:center;padding:.55rem .4rem}
+.student-more{margin-top:.6rem}
+.student-more .small-btn,.student-more .danger-btn{font-size:.8rem}
+.seat-control-card{margin-bottom:.6rem}
+.seat-occupancy{margin:.2rem 0 .8rem}
+.seat-tab-row{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap;margin:.35rem 0}
+.seat-tab-row>span{font-weight:800;min-width:58px}
+.cinema-screen{margin:1rem auto .2rem;max-width:760px;text-align:center;color:#fff;font-weight:800;
+  background:linear-gradient(90deg,var(--primary),var(--secondary));border-radius:0 0 50% 50%/0 0 100% 100%;
+  padding:.85rem 1rem 1.15rem;box-shadow:0 14px 30px rgba(29,78,216,.28);letter-spacing:.02em}
+.seat-group{padding:1rem 1.1rem 1.2rem}
+.seat-group-title{margin:.1rem 0 .8rem}
+.seat{border-radius:1rem 1rem .65rem .65rem;min-height:132px;padding:.7rem .45rem .55rem;
+  background:linear-gradient(180deg,var(--surface2),var(--surface));animation:rise-in .3s ease both}
+.seat.boy{background:linear-gradient(180deg,rgba(220,38,38,.13),var(--surface))}
+.seat.girl{background:linear-gradient(180deg,rgba(37,99,235,.13),var(--surface))}
+.seat.available{background:linear-gradient(180deg,rgba(22,163,74,.13),var(--surface))}
+.seat.reserved{background:linear-gradient(180deg,rgba(234,179,8,.18),var(--surface))}
+.seat .no{font-size:1.12rem}
+.seat-assign-btn{margin-top:.45rem;border:1px solid var(--line);background:var(--surface);
+  border-radius:999px;padding:.38rem .7rem;font-weight:800;font-size:.8rem;color:var(--primary)}
+.seat.available .seat-assign-btn{background:#dcfce7;border-color:#86efac;color:#15803d}
+html[data-theme="dark"] .seat.available .seat-assign-btn{background:#052e16;color:#86efac;border-color:#14532d}
+.seat-assign-btn:hover{transform:translateY(-1px);border-color:var(--secondary)}
+@media (max-width:860px){
+  .student-grid{grid-template-columns:1fr}
+  .student-summary,.seat-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .seat-grid{grid-template-columns:repeat(auto-fill,minmax(102px,1fr));gap:.55rem}
+  .seat{min-height:126px}
+  .student-quick{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .cinema-screen{font-size:.92rem}
+}
+@media (max-width:420px){
+  .seat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .seat{font-size:.74rem;padding:.55rem .25rem .45rem}
+  .seat .no{font-size:.98rem}
+  .seat-move button{padding:.08rem .32rem}
+}
