@@ -268,6 +268,13 @@ function normalizeWorkspace(ws) {
     const seatLabel = (s.seat === null || s.seat === undefined || s.seat === '') ? null : String(s.seat);
     const matched = s.seatId ? w.seatLayout.seats.find((x) => x.id === s.seatId)
       : (seatLabel ? seatByLabel.get(seatLabel) : null);
+    const history = Array.isArray(s.history) ? s.history : [];
+    // "WhatsApp khola" time: kept on the student AND as a history entry,
+    // because the server only round-trips known student fields — history
+    // (type/createdAt/text) survives a save, so re-derive from it here.
+    const lastWaHistory = history
+      .filter((h) => h && (h.type === 'whatsapp-opened' || /WhatsApp khola/.test(String(h.text || h.note || ''))))
+      .map((h) => h.createdAt || h.date || '').filter(Boolean).sort().pop() || '';
     return {
       id: s.id || uid('stu'), studentId: s.studentId || '', name: s.name || '', gender: genderOf(s),
       phone: s.phone || '', email: s.email || '', dob: s.dob || '', address: s.address || '',
@@ -277,7 +284,8 @@ function normalizeWorkspace(ws) {
       fee: num(s.fee), paidAmount: num(s.paidAmount), securityDeposit: num(s.securityDeposit),
       dueDate: s.dueDate || '', joinedDate: s.joinedDate || '', membershipStatus: s.membershipStatus || 'active',
       whatsappConsent: s.whatsappConsent !== false, notes: s.notes || '',
-      history: Array.isArray(s.history) ? s.history : [],
+      lastWhatsappOpenedAt: s.lastWhatsappOpenedAt || lastWaHistory || '',
+      history,
     };
   });
   w.attendance = Array.isArray(w.attendance) ? w.attendance : [];
@@ -383,28 +391,154 @@ const advanceOf = (s) => Math.max(0, num(s.paidAmount) - num(s.fee));
 const activeStudents = () => workspace.students.filter((s) => s.membershipStatus !== 'inactive' && s.membershipStatus !== 'deactivated');
 const waPhone = (phone) => {
   let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) return digits; // +91 98765 43210
+  if (digits.length === 13 && digits.startsWith('091')) digits = digits.slice(1); // 091 98765 43210
   if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1); // 09876543210
   if (digits.length === 10) digits = '91' + digits; // Indian mobile without country code
   return digits;
 };
+/* A wa.me link is only built for a real Indian mobile (91 + 10 digits
+   starting 6-9, same rule as the student form). Anything else gets a
+   clear "theek karo" action instead of a dead/broken WhatsApp link. */
+const waPhoneValid = (phone) => /^91[6-9]\d{9}$/.test(waPhone(phone));
 const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;
 /* target="_top": opens WhatsApp reliably even inside an embedded frame;
    target="_blank" popups get blocked there. Message stays pre-filled. */
 const waTarget = () => (window.top !== window.self ? '_top' : '_blank');
-const waAnchor = (phone, text, label, cls) =>
-  `<a class="${cls || 'small-btn wa-btn'}" target="${waTarget()}" rel="noopener" href="${waLink(phone, text)}" aria-label="${esc(label.replace(/<[^>]*>/g, ''))} on WhatsApp (message ready, one tap to send)">${label}</a>`;
+const waAnchor = (phone, text, label, cls, studentId) => {
+  if (!waPhoneValid(phone)) return ''; // never render a broken wa.me link
+  return `<a class="${cls || 'small-btn wa-btn wa-big'}" target="${waTarget()}" rel="noopener" href="${waLink(phone, text)}"${studentId ? ` data-wa-student="${esc(studentId)}"` : ''} aria-label="${esc(label.replace(/<[^>]*>/g, ''))} on WhatsApp (message ready, one tap to send)">${label}</a>`;
+};
 const fillWaTemplate = (tpl, vals) => String(tpl || '')
   .replaceAll('{name}', vals.name || '').replaceAll('{amount}', String(vals.amount ?? ''))
   .replaceAll('{library}', vals.library || '').replaceAll('{dueDate}', vals.dueDate || '');
 const reminderText = (s) => {
+  const vals = { name: s.name, amount: dueOf(s), library: workspace.settings.libraryName, dueDate: s.dueDate || '' };
   const schedTpl = workspace.whatsapp.schedule && workspace.whatsapp.schedule.messageTemplate;
-  if (schedTpl) return fillWaTemplate(schedTpl, { name: s.name, amount: dueOf(s), library: workspace.settings.libraryName, dueDate: s.dueDate || '' });
-  const tpl = (workspace.whatsapp.templates || []).find((t) => (t.type || t.name || '').toLowerCase().includes('fee'));
-  if (tpl && tpl.body) return tpl.body.replaceAll('{name}', s.name).replaceAll('{amount}', String(dueOf(s)))
-    .replaceAll('{library}', workspace.settings.libraryName).replaceAll('{dueDate}', s.dueDate || '');
-  return `Namaste ${s.name}, aapki ${workspace.settings.libraryName} ki fees ${cur()}${dueOf(s)} due hai${s.dueDate ? ' (due date: ' + s.dueDate + ')' : ''}. Kripya jald jama kar dein. Dhanyavaad!`;
+  const tpl = schedTpl || ((workspace.whatsapp.templates || []).find((t) => (t.type || t.name || '').toLowerCase().includes('fee')) || {}).body;
+  if (!tpl) {
+    return `Namaste ${s.name}, aapki ${vals.library} ki fees ${cur()}${vals.amount} due hai${s.dueDate ? ' (due date: ' + s.dueDate + ')' : ''}. Kripya jald jama kar dein. Dhanyavaad!`;
+  }
+  let text = fillWaTemplate(tpl, vals)
+    .replace(/\(\s*due date:\s*\)/gi, '') // no due date set — drop the empty bracket
+    .replace(/\s{2,}/g, ' ').replace(/\s+\./g, '.').trim();
+  // Custom template bhool gaya ho to bhi naam/amount/due/library message
+  // mein hona chahiye — jo placeholder missing hai, wo line jod do.
+  const missing = [];
+  if (!tpl.includes('{name}')) missing.push(`Namaste ${s.name}`);
+  if (!tpl.includes('{library}')) missing.push(vals.library);
+  if (!tpl.includes('{amount}')) missing.push(`fees ${cur()}${vals.amount} due hai`);
+  if (s.dueDate && !tpl.includes('{dueDate}')) missing.push(`due date: ${s.dueDate}`);
+  if (missing.length) text += `\n(${missing.join(' · ')})`;
+  return text;
 };
 const reminderWaLink = (s) => waLink(s.phone, reminderText(s));
+
+/* ---------- WhatsApp opened ("khola") tracking ----------
+   Clicking a student WhatsApp button only OPENS WhatsApp with the message
+   ready — it does not mean the message was sent. We record when it was
+   opened (student.lastWhatsappOpenedAt + a history entry that survives
+   the server round-trip) so the owner does not send duplicates by
+   mistake, and show "WhatsApp khola: ..." next to the button. */
+const initialsOf = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2)
+  .map((part) => part[0]).join('').toUpperCase() || '?';
+const lastWaOpenedAt = (s) => (s && s.lastWhatsappOpenedAt) || '';
+const waOpenedToday = (s) => {
+  const at = lastWaOpenedAt(s);
+  if (!at) return false;
+  const d = new Date(at);
+  return !Number.isNaN(d.getTime()) &&
+    d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === today();
+};
+const fmtWaOpened = (iso) => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso || '').slice(0, 16).replace('T', ' ');
+  const time = d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true });
+  if (d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === today()) return `aaj ${time}`;
+  return `${d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short' })}, ${time}`;
+};
+const waOpenedHtml = (s) => {
+  const at = lastWaOpenedAt(s);
+  if (!at) return `<span class="wa-opened muted" data-wa-opened-for="${esc(s.studentId)}"></span>`;
+  const warn = waOpenedToday(s)
+    ? ' — dobara bhejne se pehle check kar lo, duplicate na ho jaye. Send dabana baki ho sakta hai.'
+    : ' (message ready tha; Send owner ne dabaya hoga)';
+  return `<span class="wa-opened muted" data-wa-opened-for="${esc(s.studentId)}">🕐 WhatsApp khola: ${esc(fmtWaOpened(at))}${esc(warn)}</span>`;
+};
+function markWhatsappOpened(studentId) {
+  if (!workspace || !studentId) return;
+  const s = workspace.students.find((x) => x.studentId === studentId);
+  if (!s) return;
+  const prev = Date.parse(lastWaOpenedAt(s) || '');
+  if (prev && Date.now() - prev < 10000) return; // double-tap: ek hi entry
+  const nowIso = new Date().toISOString();
+  s.lastWhatsappOpenedAt = nowIso;
+  s.history = Array.isArray(s.history) ? s.history : [];
+  s.history.push({
+    id: uid('hist'), type: 'whatsapp-opened', date: today(), createdAt: nowIso,
+    text: `WhatsApp khola (message ready tha, Send dabana owner ka kaam hai)${dueOf(s) > 0 ? ` — fees due ${money(dueOf(s))}` : ''}`,
+  });
+  // Screen par turant dikhao, bina re-render kiye (WhatsApp khul raha hai).
+  $$(`[data-wa-opened-for="${CSS.escape(String(studentId))}"]`).forEach((el) => {
+    el.outerHTML = waOpenedHtml(s);
+  });
+  saveWorkspace(); // background save; WhatsApp khulna isse rukta nahi
+}
+/* Why a student cannot get a WhatsApp button right now (null = sab theek). */
+const waIssueOf = (s) => {
+  if (!s) return { key: 'no_student', label: 'Student nahi mila' };
+  if (!String(s.phone || '').trim()) return { key: 'no_phone', label: '📱 Mobile number nahi hai' };
+  if (!waPhoneValid(s.phone)) return { key: 'invalid_phone', label: `⚠️ Mobile number sahi nahi hai (${s.phone})` };
+  if (!s.whatsappConsent) return { key: 'no_consent', label: '⚠️ WhatsApp consent OFF hai' };
+  return null;
+};
+/* The one WhatsApp action used everywhere for a student: big green button
+   when possible, otherwise a clear tappable fix (consent ON / number theek
+   karo) — kabhi dead muted text nahi. opts: {label, cls, text, reminder} */
+function waActionHtml(s, opts = {}) {
+  if (!s) return '';
+  const issue = waIssueOf(s);
+  if (issue) {
+    const fix = issue.key === 'no_consent'
+      ? `<button type="button" class="small-btn wa-fix-btn" data-wa-enable-consent="${esc(s.studentId)}">✅ Consent ON Karo</button>
+         <button type="button" class="small-btn wa-fix-btn" data-wa-fix="${esc(s.studentId)}">✏️ Student Edit Karo</button>`
+      : `<button type="button" class="small-btn wa-fix-btn" data-wa-fix="${esc(s.studentId)}">✏️ Number Theek Karo</button>`;
+    return `<span class="wa-issue"><span class="wa-issue-label">${esc(issue.label)} — WhatsApp nahi khulega.</span>${fix}</span>`;
+  }
+  let label = opts.label || '💬 WhatsApp Bhejo';
+  if (opts.reminder && waOpenedToday(s)) label = '💬 Dobara WhatsApp Kholo';
+  const text = opts.text || (dueOf(s) > 0 ? reminderText(s)
+    : `Namaste ${s.name}, ${workspace.settings.libraryName} se message hai.`);
+  return `<span class="wa-action">${waAnchor(s.phone, text, label, opts.cls || 'small-btn wa-btn wa-big', s.studentId)}${waOpenedHtml(s)}</span>`;
+}
+/* Global taps: WhatsApp khola mark karo, consent ON, number fix ke liye edit. */
+let seatModalId = null; // seat detail sheet khula hai to uski seat id
+document.addEventListener('click', async (e) => {
+  const waLinkEl = e.target.closest('a[data-wa-student]');
+  if (waLinkEl) markWhatsappOpened(waLinkEl.dataset.waStudent); // navigation rukta nahi
+  const fixBtn = e.target.closest('[data-wa-fix]');
+  if (fixBtn && workspace) {
+    const s = workspace.students.find((x) => x.studentId === fixBtn.dataset.waFix);
+    if (s) { closeModal(); openStudentModal(s, {}); }
+    return;
+  }
+  const consentBtn = e.target.closest('[data-wa-enable-consent]');
+  if (consentBtn && workspace) {
+    const s = workspace.students.find((x) => x.studentId === consentBtn.dataset.waEnableConsent);
+    if (!s || consentBtn.disabled) return;
+    consentBtn.disabled = true;
+    s.whatsappConsent = true;
+    addHistory(s, 'WhatsApp consent ON kiya gaya');
+    const ok = await saveWorkspace('WhatsApp consent ON ho gaya ✓ Ab green button dabao.');
+    if (!ok) { consentBtn.disabled = false; return; }
+    whatsappState = null; // reminder list consent ke hisaab se dobara bane
+    if (seatModalId && !$('#modalBackdrop').classList.contains('hidden')) openSeatDetails(seatModalId);
+    else if (section === 'broadcast') {
+      // Broadcast page re-render karne se likha message/buttons ud jayenge.
+      consentBtn.textContent = '✓ Consent ON ho gaya — "WhatsApp Buttons Banao" dobara dabao';
+    } else renderDashboard();
+  }
+});
 
 function feeStatusOf(s) {
   const due = dueOf(s);
@@ -548,7 +682,9 @@ const tableWrap = (inner) => `<div class="table-wrap">${inner}</div>`;
 
 /* ---------- modal ---------- */
 let modalSubmit = null;
-function openModal(title, bodyHtml, onSubmit, submitLabel) {
+function openModal(title, bodyHtml, onSubmit, submitLabel, opts = {}) {
+  // opts.sheet: bottom-sheet style hook (CSS alag se) — seat detail ke liye.
+  $('#modalBackdrop').classList.toggle('seat-sheet-backdrop', Boolean(opts.sheet));
   $('#modalTitle').textContent = title;
   $('#modalForm').innerHTML = bodyHtml + `
     <p id="modalError" class="error hidden" role="alert"></p>
@@ -567,7 +703,11 @@ function modalError(msg) {
   if (el) { el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
   if (msg) toastErr(msg);
 }
-function closeModal() { $('#modalBackdrop').classList.add('hidden'); modalSubmit = null; }
+function closeModal() {
+  $('#modalBackdrop').classList.add('hidden');
+  $('#modalBackdrop').classList.remove('seat-sheet-backdrop');
+  modalSubmit = null; seatModalId = null;
+}
 $('#modalClose').addEventListener('click', closeModal);
 $('#modalForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -1124,7 +1264,7 @@ function renderOverview() {
         <td>${nameHtml(s)} <span class="muted">(${esc(s.studentId)})</span></td>
         <td><span class="badge ${s.overdue ? 'overdue' : 'due'}">${s.overdue ? `⚠ Overdue ${s.daysOverdue}d · ` : ''}${money(s.dueAmount)}</span></td>
         <td>${esc(s.dueDate || '—')}</td>
-        <td>${s.whatsappConsent && s.phone ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Reminder') : '<span class="muted">No WhatsApp consent/number</span>'}</td></tr>`).join('')}
+        <td>${waActionHtml(s, { label: '💬 WhatsApp Reminder', reminder: true })}</td></tr>`).join('')}
       </table>`)}
       <p class="hint">WhatsApp button dabao, message ready milega, Send dabao.</p>
     </div>` : `<div class="card empty-state"><h3>🎉 No fees due</h3><p class="muted">Sab paid hai. Add students, assign seats (boy = red ♂, girl = blue ♀), and mark attendance daily.</p>
@@ -1175,24 +1315,20 @@ function renderSeats() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(seat);
   });
+  /* Clean tile only: status icon + seat number + short first name.
+     No arrows, no buttons, no fees/details on the tile — poori detail
+     tile tap karne par seat detail sheet mein khulti hai. */
   const seatCard = (seat) => {
     const st = seatState(seat);
     const s = st.occupant;
-    const tip = `Seat ${seat.label} · ${st.label}${s ? ' · ' + s.name + ' (' + s.studentId + ', ' + s.shift + ')' + (dueOf(s) > 0 ? ' · Due ' + money(dueOf(s)) : ' · Paid ✓') : ''} — tap for details`;
-    return `<div class="seat ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}" data-tip="${esc(tip)}"
+    const firstName = s ? String(s.name || '').trim().split(/\s+/)[0].slice(0, 10) : '';
+    const tip = `Seat ${seat.label} · ${st.label}${s ? ' · ' + s.name + ' (' + s.studentId + ', ' + s.shift + ')' : ''} — tap for details`;
+    return `<div class="seat seat-tile ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}"
         role="button" tabindex="0" aria-label="${esc(tip)}">
-      <div class="seat-icon" aria-hidden="true">${st.icon}</div>
-      <div class="no">Seat ${esc(seat.label)}</div>
-      <div class="sname">${s ? esc(s.name) : st.label}</div>
-      <div>${s ? `${esc(s.studentId)} · ${esc(s.shift)}` : esc([seat.floor, seat.section, seat.row].filter(Boolean).join(' · ') || '—')}</div>
-      ${s && dueOf(s) > 0 ? `<div class="due-line">Due ${money(dueOf(s))}</div>` : s ? '<div>✓ Paid</div>' : ''}
-      <button type="button" class="seat-assign-btn" data-seat-details="${esc(seat.id)}">
-        ${s ? '🔄 Student Change' : seat.status === 'unavailable' ? '✕ Band Hai' : '➕ Student Bithao'}</button>
-      <div class="seat-move">
-        <button type="button" data-seat-move="-1" data-seat-id="${esc(seat.id)}" aria-label="Move seat ${esc(seat.label)} left">◀</button>
-        <button type="button" data-seat-details="${esc(seat.id)}" aria-label="Seat ${esc(seat.label)} details">Details</button>
-        <button type="button" data-seat-move="1" data-seat-id="${esc(seat.id)}" aria-label="Move seat ${esc(seat.label)} right">▶</button>
-      </div></div>`;
+      <span class="seat-tile-icon" aria-hidden="true">${st.icon}</span>
+      <span class="seat-tile-no">${esc(seat.label)}</span>
+      ${firstName ? `<span class="seat-tile-name">${esc(firstName)}</span>` : ''}
+    </div>`;
   };
   const occupiedCount = (statusCounts.boy || 0) + (statusCounts.girl || 0) + (statusCounts.unknown || 0);
   const vacantCount = statusCounts.available || 0;
@@ -1227,7 +1363,7 @@ function renderSeats() {
         ${[['', 'Sab Seats'], ['available', '✓ Khaali (Green)'], ['boy', '♂ Boy (Red)'], ['girl', '♀ Girl (Blue)'], ['reserved', '◐ Reserved'], ['unavailable', '✕ Unavailable']]
           .map(([key, label]) => `<button type="button" class="chip ${seatStatusFilter === key ? 'active' : ''}" data-seat-filter="${key}" aria-pressed="${seatStatusFilter === key}">${label} (${statusCounts[key] || 0})</button>`).join('')}
       </div>
-      <p class="muted flush">Seat par tap karo — student bithana, change karna, naam badalna, reserved/unavailable karna sab wahi se hoga. Drag karke ya ◀ ▶ se seat aage-peeche bhi kar sakte ho.</p>
+      <p class="muted flush">Seat par tap karo — poori detail wahi khulegi: student, fees, WhatsApp, seat change, sab kuch. Computer par drag karke seat aage-peeche bhi kar sakte ho.</p>
     </div>
     <div class="cinema-screen" aria-hidden="true"><span>🎬 Library Entrance / Front Side</span></div>
     <div class="card"><h3>Layout Editor</h3>
@@ -1325,53 +1461,104 @@ function renderSeats() {
       e.preventDefault(); card.classList.remove('drag-over');
       reorder(e.dataTransfer.getData('text/plain'), card.dataset.seatCard);
     });
-    card.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
-      openSeatDetails(card.dataset.seatCard);
+    card.addEventListener('click', () => openSeatDetails(card.dataset.seatCard));
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSeatDetails(card.dataset.seatCard); }
     });
-    card.addEventListener('keydown', (e) => { if (e.key === 'Enter') openSeatDetails(card.dataset.seatCard); });
   });
-  $$('[data-seat-details]').forEach((b) => b.addEventListener('click', () => openSeatDetails(b.dataset.seatDetails)));
-  $$('[data-seat-move]').forEach((b) => b.addEventListener('click', async () => {
-    const seats = layout.seats;
-    const i = seats.findIndex((s) => s.id === b.dataset.seatId);
-    const j = i + Number(b.dataset.seatMove);
-    if (i < 0 || j < 0 || j >= seats.length) { toast('Seat is already at the edge.'); return; }
-    [seats[i], seats[j]] = [seats[j], seats[i]];
-    seats.forEach((s, idx) => { s.order = idx; });
-    await saveWorkspace('Seat moved ✓'); renderDashboard();
-  }));
 }
 function openSeatDetails(seatId) {
   const seat = workspace.seatLayout.seats.find((s) => s.id === seatId);
   if (!seat) return;
+  seatModalId = seat.id;
   const st = seatState(seat);
   const occupant = st.occupant;
+  const seatPlace = [seat.floor, seat.section, seat.row].filter(Boolean).join(' · ');
+  const otherShiftOccupants = activeStudents().filter((s) =>
+    ((s.seatId && s.seatId === seat.id) || (!s.seatId && String(s.seat) === String(seat.label))) &&
+    (!occupant || s.studentId !== occupant.studentId));
   const assignable = activeStudents()
     .filter((s) => !occupant || s.studentId !== occupant.studentId)
     .sort((a, b) => ((a.seat || a.seatId) ? 1 : 0) - ((b.seat || b.seatId) ? 1 : 0)
       || (a.shift === seatShift ? 0 : 1) - (b.shift === seatShift ? 0 : 1)
       || String(a.name).localeCompare(String(b.name)));
-  openModal(`Seat ${seat.label} — ${st.label}`, `
-    <p>${legendHtml()}</p>
-    ${occupant ? `<div class="card flush-y"><h4>${nameHtml(occupant)} (${esc(occupant.studentId)})</h4>
-      <p>Shift: ${esc(occupant.shift)} · Fee: ${money(occupant.fee)} · Paid: ${money(occupant.paidAmount)} ·
-      <span class="badge ${feeStatusOf(occupant).key}">${esc(feeStatusOf(occupant).label)}</span></p>
-      <p class="muted">Mobile: ${esc(occupant.phone)}${occupant.dueDate ? ' · Due date: ' + esc(occupant.dueDate) : ''}</p>
-      <div class="actions">
-        ${occupant.phone && occupant.whatsappConsent
-          ? waAnchor(occupant.phone, dueOf(occupant) > 0 ? reminderText(occupant) : `Namaste ${occupant.name}, ${workspace.settings.libraryName} se message hai.`, '💬 WhatsApp', 'small-btn wa-btn') : ''}
-        ${waPhone(occupant.phone) ? `<a class="small-btn call-btn" href="tel:+${waPhone(occupant.phone)}">📞 Call</a>` : ''}
+
+  /* Occupied: poori student detail sheet ke andar. */
+  let occupantHtml = '';
+  if (occupant) {
+    const att = workspace.attendance.filter((a) => a.studentId === occupant.studentId);
+    const present = att.filter((a) => a.status === 'present').length;
+    const absent = att.filter((a) => a.status === 'absent').length;
+    const attPct = att.length ? Math.round((present / att.length) * 100) : null;
+    const todayAtt = att.find((a) => a.date === today());
+    const fs = feeStatusOf(occupant);
+    occupantHtml = `<div class="card flush-y seat-detail-student">
+      <div class="student-card-top">
+        <span class="student-avatar ${genderOf(occupant)}" aria-hidden="true">${esc(initialsOf(occupant.name))}</span>
+        <div class="student-card-name">
+          <strong>${nameHtml(occupant)}</strong>
+          <span class="muted">${esc(occupant.studentId)} · Seat ${esc(seat.label)}${seatPlace ? ' · ' + esc(seatPlace) : ''}</span>
+        </div>
+        <span class="badge ${fs.key}">${esc(fs.label)}</span>
+      </div>
+      <div class="kv seat-detail-kv">
+        <div><span>📱 Mobile</span>${esc(occupant.phone || 'Number nahi hai')}</div>
+        <div><span>🕐 Shift</span>${esc(occupant.shift || '—')}</div>
+        <div><span>🎓 Admission</span>${esc(occupant.admissionDate || occupant.joinedDate || '—')}</div>
+        <div><span>🪑 Seat</span>Seat ${esc(seat.label)}${seat.floor ? ' · Floor: ' + esc(seat.floor) : ''}${seat.section ? ' · Section: ' + esc(seat.section) : ''}${seat.row ? ' · Row: ' + esc(seat.row) : ''}</div>
+        <div><span>💰 Fee</span>${money(occupant.fee)}</div>
+        <div><span>✅ Paid</span>${money(occupant.paidAmount)}</div>
+        <div><span>${dueOf(occupant) > 0 ? '⚠️ Due' : '✅ Due'}</span>${dueOf(occupant) > 0 ? money(dueOf(occupant)) : 'Kuch due nahi'}${advanceOf(occupant) > 0 ? ' · Advance ' + money(advanceOf(occupant)) : ''}</div>
+        <div><span>📅 Due Date</span>${esc(occupant.dueDate || '—')}</div>
+        <div><span>✅ Attendance</span>${att.length
+          ? `${present} present · ${absent} absent (${attPct}%)${todayAtt ? ' · Aaj: ' + (todayAtt.status === 'present' ? 'Present ✓' : 'Absent') : ' · Aaj mark nahi hua'}`
+          : 'Abhi attendance mark nahi hui'}</div>
+      </div>
+      <div class="actions seat-detail-actions">
+        ${waActionHtml(occupant, { label: dueOf(occupant) > 0 ? '💬 WhatsApp Reminder Bhejo' : '💬 WhatsApp', reminder: dueOf(occupant) > 0 })}
+        ${waPhoneValid(occupant.phone) ? `<a class="small-btn call-btn" href="tel:+${waPhone(occupant.phone)}">📞 Call Karo</a>` : ''}
         <button type="button" class="small-btn" id="seatEditStudent">✏️ Edit Student</button>
         <button type="button" class="small-btn" id="seatCollectFee">💰 Collect Fee</button>
+        <button type="button" class="small-btn" id="seatChangeSeat">🔄 Change Seat</button>
         <button type="button" class="danger-btn" id="seatUnassign">Seat se Hatao</button>
-      </div></div>` : '<p class="muted">Is shift mein is seat par koi student nahi hai. Neeche se student select karke bitha do 👇</p>'}
-    <label><span>${occupant ? '🔄 Student Change Karo' : '➕ Student Bithao'} (shift: ${esc(seatShift)} — bina seat wale pehle dikhenge)</span>
-      <select name="assignStudentId"><option value="">— Select student —</option>
-      ${assignable.map((s) => `<option value="${esc(s.studentId)}">${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : 'gender not set'} · ${esc(s.shift)}${s.seat ? ' · currently Seat ' + esc(s.seat) : ''}</option>`).join('')}
-      </select></label>
+      </div>
+    </div>`;
+  } else if (seat.status === 'reserved') {
+    occupantHtml = `<div class="card flush-y seat-detail-empty">
+      <h4>◐ Seat ${esc(seat.label)} Reserved hai (Yellow)</h4>
+      <p class="muted">Is shift (${esc(seatShift)}) mein koi student nahi baitha hai. Neeche se student bitha sakte ho, ya seat ko Available kar do.</p>
+      <div class="actions"><button type="button" class="small-btn" id="seatMakeAvailable">✓ Available Karo (Green)</button></div>
+    </div>`;
+  } else if (seat.status === 'unavailable') {
+    occupantHtml = `<div class="card flush-y seat-detail-empty">
+      <h4>✕ Seat ${esc(seat.label)} Unavailable hai (Grey)</h4>
+      <p class="muted">Ye seat band hai — student bithane se pehle Available karo.</p>
+      <div class="actions"><button type="button" class="small-btn" id="seatMakeAvailable">✓ Available Karo (Green)</button></div>
+    </div>`;
+  } else {
+    occupantHtml = `<div class="card flush-y seat-detail-empty">
+      <h4>✓ Seat ${esc(seat.label)} Khaali hai (Green)</h4>
+      <p class="muted">Is shift (${esc(seatShift)}) mein koi student nahi hai. Neeche search karke student bitha do 👇</p>
+    </div>`;
+  }
+  const otherShiftHtml = otherShiftOccupants.length
+    ? `<p class="muted">🕐 Doosri shift mein is seat par: ${otherShiftOccupants.map((s) =>
+        `${esc(s.name)} (${esc(s.studentId)}, ${esc(s.shift)})`).join(' · ')}</p>` : '';
+
+  openModal(`Seat ${seat.label} — ${st.label}`, `
+    <div class="seat-detail-sheet">
+    <p>${legendHtml()}</p>
+    ${occupantHtml}
+    ${otherShiftHtml}
+    <div class="seat-assign-box">
+      <label><span>${occupant ? '🔄 Student Change Karo — doosra student bithao' : '➕ Student Bithao'} (bina seat wale pehle dikhenge)</span>
+        <input type="search" id="seatAssignSearch" placeholder="🔎 Naam, ID ya mobile search karo…" aria-label="Search student to assign" autocomplete="off"></label>
+      <div id="seatAssignList" class="seat-assign-list" role="listbox" aria-label="Students"></div>
+      <button type="button" class="small-btn" id="seatAddNewStudent">➕ Naya Student Add Karke Bithao</button>
+    </div>
+    <h4>Seat ki setting</h4>
     <div class="grid2">
-      <label><span>Seat Label / Number</span><input name="label" required value="${esc(seat.label)}"></label>
+      <label><span>Seat Label / Number (rename)</span><input name="label" required value="${esc(seat.label)}"></label>
       <label><span>Status</span><select name="status">
         <option value="available" ${seat.status === 'available' ? 'selected' : ''}>✓ Available (Green)</option>
         <option value="reserved" ${seat.status === 'reserved' ? 'selected' : ''}>◐ Reserved (Yellow)</option>
@@ -1384,36 +1571,94 @@ function openSeatDetails(seatId) {
       <label><span>Row</span><input name="row" value="${esc(seat.row)}"></label>
     </div>
     <button type="button" class="danger-btn" id="seatDelete">🗑 Delete This Seat</button>
+    </div>
   `, async (fd) => {
-    const label = String(fd.get('label')).trim();
+    if (!applySeatForm(fd)) return false;
+    const ok = await saveWorkspace('Seat saved ✓'); renderDashboard(); return ok;
+  }, 'Seat Save Karo', { sheet: true });
+
+  /* Form mein typed rename/status/floor-section-row apply karo (assign ya
+     Available karne par typed changes khoye nahi). Galat label = ruk jao. */
+  function applySeatForm(fd) {
+    const form = $('#modalForm');
+    const get = (name) => fd ? fd.get(name) : (form && form.elements[name] ? form.elements[name].value : '');
+    const label = String(get('label') || '').trim();
+    if (!label) { modalError('Seat ka number/naam khaali nahi ho sakta.'); return false; }
     if (workspace.seatLayout.seats.some((s) => s.id !== seat.id && String(s.label) === label)) {
       modalError(`Seat "${label}" already exists.`); return false;
     }
-    const assignId = fd.get('assignStudentId');
-    if (assignId) {
-      const student = workspace.students.find((s) => s.studentId === assignId);
-      const clash = activeStudents().find((other) => other.studentId !== assignId &&
-        ((other.seatId && other.seatId === seat.id) || String(other.seat) === String(label)) &&
-        shiftsOverlap(other.shift, student.shift));
-      if (clash) { modalError(`Seat ${label} is already taken by ${clash.name} (${clash.shift}).`); return false; }
-      if (occupant && occupant.studentId !== assignId && shiftsOverlap(occupant.shift, student.shift)) {
-        occupant.seat = null; occupant.seatId = null;
-        addHistory(occupant, `Removed from Seat ${seat.label} (reassigned)`);
-      }
-      student.seat = Number(label) || label;
-      student.seatId = seat.id;
-      addHistory(student, `Assigned Seat ${label} (${student.shift})`);
+    seat.label = label;
+    seat.status = get('status') || seat.status;
+    seat.floor = get('floor') || ''; seat.section = get('section') || ''; seat.row = get('row') || '';
+    ['floors', 'sections', 'rows'].forEach((key, i) => {
+      const v = [seat.floor, seat.section, seat.row][i];
+      if (v && !workspace.seatLayout[key].includes(v)) workspace.seatLayout[key].push(v);
+    });
+    workspace.students.forEach((s) => {
+      if (s.seatId === seat.id) s.seat = Number(label) || label;
+    });
+    return true;
+  }
+
+  const renderAssignList = () => {
+    const q = ($('#seatAssignSearch').value || '').trim().toLowerCase();
+    const list = assignable.filter((s) => !q ||
+      [s.name, s.studentId, s.phone, s.shift].some((v) => String(v ?? '').toLowerCase().includes(q)));
+    $('#seatAssignList').innerHTML = list.length
+      ? list.slice(0, 50).map((s) => `<button type="button" class="seat-assign-item" data-assign-student="${esc(s.studentId)}" role="option">
+          <span class="student-avatar ${genderOf(s)}" aria-hidden="true">${esc(initialsOf(s.name))}</span>
+          <span class="seat-assign-main"><strong>${esc(s.name)}</strong>${genderBadge(s)}
+            <span class="muted">${esc(s.studentId)} · ${esc(s.shift)}${s.seat ? ' · abhi Seat ' + esc(s.seat) : ' · seat nahi hai'}</span></span>
+          <span class="seat-assign-cta">Bithao →</span></button>`).join('')
+        + (list.length > 50 ? `<p class="muted">Aur ${list.length - 50} students hain — search karke dhoondho.</p>` : '')
+      : '<p class="muted">Koi student nahi mila. Search badlo ya naya student add karo.</p>';
+    $$('#seatAssignList [data-assign-student]').forEach((b) =>
+      b.addEventListener('click', () => assignStudent(b.dataset.assignStudent, b)));
+  };
+  async function assignStudent(studentId, btn) {
+    const student = workspace.students.find((s) => s.studentId === studentId);
+    if (!student || (btn && btn.disabled)) return;
+    if (!applySeatForm(null)) return;
+    if (seat.status === 'unavailable') {
+      modalError(`Seat ${seat.label} Unavailable (grey) hai. Pehle "✓ Available Karo" dabao, phir student bithao.`);
+      return;
     }
-    seat.label = label; seat.status = fd.get('status');
-    seat.floor = fd.get('floor'); seat.section = fd.get('section'); seat.row = fd.get('row');
-    const occ = occupantOfSeat(seat, seatShift);
-    if (occ) occ.seat = Number(label) || label;
-    const ok = await saveWorkspace('Seat saved ✓'); renderDashboard(); return ok;
+    const clash = activeStudents().find((other) => other.studentId !== studentId &&
+      ((other.seatId && other.seatId === seat.id) || String(other.seat) === String(seat.label)) &&
+      shiftsOverlap(other.shift, student.shift) &&
+      !(occupant && other.studentId === occupant.studentId));
+    if (clash) { modalError(`Seat ${seat.label} is already taken by ${clash.name} (${clash.shift}).`); return; }
+    if (btn) btn.disabled = true;
+    if (occupant && occupant.studentId !== studentId && shiftsOverlap(occupant.shift, student.shift)) {
+      occupant.seat = null; occupant.seatId = null;
+      addHistory(occupant, `Removed from Seat ${seat.label} (reassigned)`);
+    }
+    student.seat = Number(seat.label) || seat.label;
+    student.seatId = seat.id;
+    addHistory(student, `Assigned Seat ${seat.label} (${student.shift})`);
+    closeModal();
+    await saveWorkspace(`${student.name} ko Seat ${seat.label} par bitha diya ✓`);
+    renderDashboard();
+  }
+  $('#seatAssignSearch').addEventListener('input', renderAssignList);
+  renderAssignList();
+  $('#seatAddNewStudent').addEventListener('click', () => {
+    closeModal();
+    openStudentModal(null, { seat: Number(seat.label) || seat.label, seatId: seat.id, shift: seatShift });
+  });
+  const makeAvailableBtn = $('#seatMakeAvailable');
+  if (makeAvailableBtn) makeAvailableBtn.addEventListener('click', async () => {
+    if (!applySeatForm(null)) return;
+    seat.status = 'available';
+    const ok = await saveWorkspace(`Seat ${seat.label} Available ho gayi ✓`);
+    if (ok) { renderDashboard(); openSeatDetails(seat.id); }
   });
   const editBtn = $('#seatEditStudent');
   if (editBtn) editBtn.addEventListener('click', () => { closeModal(); openStudentModal(occupant, {}); });
   const collectBtn = $('#seatCollectFee');
   if (collectBtn) collectBtn.addEventListener('click', () => { closeModal(); openCollectFeeModal(occupant); });
+  const changeSeatBtn = $('#seatChangeSeat');
+  if (changeSeatBtn) changeSeatBtn.addEventListener('click', () => { closeModal(); openTransferModal(occupant); });
   const unassignBtn = $('#seatUnassign');
   if (unassignBtn) unassignBtn.addEventListener('click', async () => {
     occupant.seat = null; occupant.seatId = null;
@@ -1491,10 +1736,7 @@ function renderStudents() {
     || (dueOf(b) - dueOf(a)) || String(a.name).localeCompare(String(b.name)));
   const initials = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2)
     .map((part) => part[0]).join('').toUpperCase() || '?';
-  const callHref = (phone) => {
-    const digits = waPhone(phone);
-    return digits ? `tel:+${digits}` : '';
-  };
+  const callHref = (phone) => (waPhoneValid(phone) ? `tel:+${waPhone(phone)}` : '');
   const studentCard = (s) => {
     const fs = feeStatusOf(s);
     const inactive = isInactive(s);
@@ -1520,9 +1762,7 @@ function renderStudents() {
         <span class="${dueOf(s) > 0 ? 'due-amount' : 'paid-amount'}">${dueOf(s) > 0 ? 'Due ' + money(dueOf(s)) : '✓ Paid'}</span>
       </div>
       <div class="student-quick">
-        ${s.phone && s.whatsappConsent
-          ? waAnchor(s.phone, dueOf(s) > 0 ? reminderText(s) : `Namaste ${s.name}, ${workspace.settings.libraryName} se message hai.`, '💬 WhatsApp', 'small-btn wa-btn')
-          : '<span class="muted">WhatsApp number/consent check karo</span>'}
+        ${waActionHtml(s, { label: dueOf(s) > 0 ? '💬 WhatsApp Reminder' : '💬 WhatsApp', reminder: dueOf(s) > 0 })}
         ${callHref(s.phone) ? `<a class="small-btn call-btn" href="${callHref(s.phone)}" aria-label="Call ${esc(s.name)}">📞 Call</a>` : ''}
         <button type="button" class="small-btn" data-collect-student="${esc(s.studentId)}">💰 Fees</button>
         <button type="button" class="small-btn" data-edit-student="${esc(s.studentId)}">✏️ Edit</button>
@@ -1983,8 +2223,7 @@ function renderFees() {
       <td><span class="badge ${fs.key}">${esc(fs.label)}</span><div class="muted">${esc(s.dueDate || '')}</div></td>
       <td><div class="actions">
         <button type="button" class="small-btn" data-collect="${esc(s.studentId)}">💰 Collect</button>
-        ${dueOf(s) > 0 && s.whatsappConsent && s.phone
-          ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Reminder') : ''}
+        ${dueOf(s) > 0 ? waActionHtml(s, { label: '💬 WhatsApp Reminder', reminder: true }) : ''}
       </div></td></tr>`;
   }).join('');
   $('#dashboardContent').innerHTML = `
@@ -2104,19 +2343,32 @@ const fmtWaWhen = (v) => {
 };
 function waQueueRow(q, withActions) {
   const student = workspace.students.find((s) => s.studentId === q.studentId);
-  const phone = q.phone || (student && student.phone) || '';
-  const canSend = phone && student && student.whatsappConsent && dueOf(student) > 0;
+  const due = student ? dueOf(student) : num(q.amount);
+  const when = Date.parse(q.scheduledFor || '');
+  const whenLabel = Number.isNaN(when) ? fmtWaWhen(q.scheduledFor)
+    : when <= Date.now() ? `aaj bhejna hai (${fmtWaWhen(q.scheduledFor)})`
+      : `${fmtWaWhen(q.scheduledFor)} ko bhejna hai`;
+  /* Button hamesha clear: green WhatsApp, ya consent/number theek karne
+     ka tappable button — dead muted text kabhi nahi. */
+  let actionHtml = '';
+  if (student && due > 0) {
+    actionHtml = waActionHtml(student, { label: '💬 WhatsApp Bhejo', reminder: true });
+  } else if (student) {
+    actionHtml = '<span class="badge paid">✓ Fees paid — reminder nahi chahiye</span>';
+  } else if (waReasonText(q.reason)) {
+    actionHtml = `<span class="wa-issue"><span class="wa-issue-label">${esc(waReasonText(q.reason))}</span></span>`;
+  }
   return `<div class="wa-queue-item">
     <div class="wa-queue-main">
       <strong>${esc(q.studentName || (student && student.name) || q.studentId || 'Student')}</strong>
       ${student ? genderBadge(student) : ''}
       <span class="muted">${esc(q.studentId)}</span>
-      <div class="muted">💰 Due ${money(q.amount)}${q.dueDate ? ' · Due date: ' + esc(q.dueDate) : ''} · 📅 Reminder: ${esc(fmtWaWhen(q.scheduledFor))}</div>
-      ${waReasonText(q.reason) ? `<div class="muted">${esc(waReasonText(q.reason))}</div>` : ''}
+      <div class="muted">💰 Due ${money(due)}${(q.dueDate || (student && student.dueDate)) ? ' · Due date: ' + esc(q.dueDate || student.dueDate) : ''} · 📅 Reminder: ${esc(whenLabel)}</div>
+      ${student && waReasonText(q.reason) && !waIssueOf(student) ? `<div class="muted">${esc(waReasonText(q.reason))}</div>` : ''}
     </div>
     <div class="wa-queue-side">${waStatusChip(q.status)}
       ${withActions ? `<div class="actions">
-        ${canSend ? waAnchor(phone, reminderText(student), '💬 WhatsApp Bhejo', 'small-btn wa-btn wa-big') : ''}
+        ${actionHtml}
         ${q.status === 'scheduled' && q.id ? `<button type="button" class="small-btn" data-wa-cancel="${esc(q.id)}">Is baar nahi</button>` : ''}
       </div>` : ''}
     </div>
@@ -2152,9 +2404,12 @@ function renderWhatsApp() {
         <div><span aria-hidden="true">3️⃣</span><strong>Send dabao</strong><span>Ho gaya ✓</span></div>
       </div>
       ${st.available ? '' : '<p class="muted">Note: reminder list server se nahi mili, phir bhi neeche due students ke green WhatsApp button kaam karenge.</p>'}
+      <p class="wa-centre-summary"><strong>Aaj: ${todayList.length}</strong> · Aane wale: ${nextList.length} · Check karo: ${checkList.length} · Fees due students: ${reminders.length}</p>
+      <p class="muted">Button dabane se sirf WhatsApp <strong>khulta</strong> hai — "WhatsApp khola" ka time yahan dikh jayega taaki duplicate na bhejo. Bhejna Send dabane se hi hoga.</p>
     </div>
 
     <div class="card"><h3>📅 Aaj reminder bhejna hai (${todayList.length})</h3>
+      ${todayList.length ? '<p class="muted">In students ko aaj reminder bhejna hai — ek-ek karke green button dabao, message ready milega, Send dabao.</p>' : ''}
       ${todayList.length ? todayList.slice(0, 30).map((q) => waQueueRow(q, true)).join('')
         : `<div class="empty-state"><h3>🎉 Aaj kisi ko reminder nahi bhejna hai</h3>
             <p class="muted">${sched.enabled ? 'Jis din reminder ki date aayegi, student yahan dikhega.' : 'Reminder list band hai — neeche se ON kar sakte ho, ya due students ko abhi bhi green button se bhej sakte ho.'}</p></div>`}
@@ -2164,11 +2419,11 @@ function renderWhatsApp() {
       <p class="muted">Green button dabao → WhatsApp khulega, message ready milega → Send dabao.</p>
       ${reminders.length ? reminders.slice(0, 30).map((s) => `<div class="wa-queue-item">
           <div class="wa-queue-main"><strong>${esc(s.name)}</strong>${genderBadge(s)} <span class="muted">${esc(s.studentId)}</span>
-            <div class="muted">💰 Due ${money(s.dueAmount)}${s.dueDate ? ' · Due date: ' + esc(s.dueDate) : ''}${s.overdue ? ` · ⚠️ ${s.daysOverdue} din overdue` : ''}</div></div>
+            <div class="muted">💰 Due ${money(s.dueAmount)}${s.dueDate ? ' · Due date: ' + esc(s.dueDate) : ''}${s.overdue ? ` · ⚠️ ${s.daysOverdue} din overdue` : ''}${s.phone ? ' · 📱 ' + esc(s.phone) : ''}</div></div>
           <div class="wa-queue-side"><div class="actions">
-            ${s.whatsappConsent && s.phone ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Bhejo', 'small-btn wa-btn wa-big')
-              : '<span class="muted">⚠️ Mobile number / WhatsApp consent check karo</span>'}
+            ${waActionHtml(s, { label: '💬 WhatsApp Bhejo', reminder: true })}
           </div></div></div>`).join('')
+        + (reminders.length > 30 ? `<p class="muted">Aur ${reminders.length - 30} due students hain — Fees page par sab dikhenge.</p>` : '')
         : `<div class="empty-state"><h3>🎉 Kisi ki fees due nahi hai</h3><p class="muted">Sab paid hai — reminder ki zaroorat nahi.</p>
             <button type="button" class="small-btn" data-go="fees">💰 Fees Dekho</button></div>`}
     </div>
@@ -2216,11 +2471,13 @@ function renderWhatsApp() {
     </form>
 
     <div class="card"><h3>🔜 Aane wale reminders (${nextList.length})</h3>
-      ${nextList.length ? nextList.slice(0, 30).map((q) => waQueueRow(q, true)).join('')
+      ${nextList.length ? `<p class="muted">Ye reminders aane wali date par bhejne hain (har naam ke neeche date likhi hai). Chaaho to abhi bhi green button se bhej sakte ho.</p>`
+        + nextList.slice(0, 30).map((q) => waQueueRow(q, true)).join('')
         : '<p class="muted">Aane wala koi reminder list mein nahi hai.</p>'}
     </div>
     ${checkList.length ? `<div class="card"><h3>⚠️ Ye students check karo (${checkList.length})</h3>
-      ${checkList.slice(0, 30).map((q) => waQueueRow(q, false)).join('')}</div>` : ''}`;
+      <p class="muted">Inko reminder isliye nahi ja payega — neeche wale button se theek karo, phir green WhatsApp button aa jayega.</p>
+      ${checkList.slice(0, 30).map((q) => waQueueRow(q, true)).join('')}</div>` : ''}`;
 
   const previewEl = $('#waPreview');
   const updatePreview = () => {
@@ -2605,7 +2862,7 @@ function renderBroadcast() {
     </div>`;
   const updateCount = () => {
     const targets = broadcastTargets($('#bcAudience').value, $('#bcShift').value);
-    $('#bcAudienceCount').textContent = `${targets.length} student(s) in this audience (${targets.filter((s) => s.whatsappConsent && s.phone).length} with WhatsApp consent + number).`;
+    $('#bcAudienceCount').textContent = `${targets.length} student(s) in this audience (${targets.filter((s) => !waIssueOf(s)).length} ko WhatsApp button milega — consent ON + sahi number wale).`;
   };
   ['bcAudience', 'bcShift'].forEach((id) => $('#' + id).addEventListener('change', updateCount));
   updateCount();
@@ -2648,11 +2905,16 @@ function renderBroadcast() {
     });
     const ok = await saveWorkspace('Broadcast saved — visible in Student Portal ✓');
     if (!ok) return;
-    const waTargets = targets.filter((s) => s.whatsappConsent && s.phone);
-    $('#bcLinks').innerHTML = waTargets.length
+    const waTargets = targets.filter((s) => !waIssueOf(s));
+    const waExcluded = targets.filter((s) => waIssueOf(s));
+    $('#bcLinks').innerHTML = (waTargets.length
       ? `<h4>WhatsApp Buttons (${waTargets.length}) — ek-ek student ka button dabao, message ready milega, Send dabao</h4>` + waTargets.map((s) =>
-        `<p>${waAnchor(s.phone, message, `💬 WhatsApp: ${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : ''}`)}</p>`).join('')
-      : '<p class="muted">Is audience mein WhatsApp consent wala koi student nahi hai. In-app broadcast still saved.</p>';
+        `<p>${waAnchor(s.phone, message, `💬 WhatsApp: ${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : ''}`, 'small-btn wa-btn wa-big', s.studentId)}${waOpenedHtml(s)}</p>`).join('')
+      : '<p class="muted">Is audience mein kisi ko WhatsApp button nahi mil paya (consent/number check karo). In-app broadcast still saved.</p>')
+      + (waExcluded.length
+        ? `<h4>⚠️ Inko WhatsApp nahi jayega (${waExcluded.length}) — theek karo</h4>` + waExcluded.map((s) =>
+          `<p><strong>${esc(s.name)}</strong> <span class="muted">(${esc(s.studentId)})</span> ${waActionHtml(s, { text: message })}</p>`).join('')
+        : '');
     const linksEl = $('#bcLinks');
     if (linksEl) linksEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -3348,7 +3610,9 @@ function adminFeeCell(l) {
         ? `<button type="button" class="small-btn" data-fee-paid="${esc(l.id)}" data-paid="false">Mark Unpaid</button>`
         : `<button type="button" class="approve-btn" data-fee-paid="${esc(l.id)}" data-paid="true">Mark Paid</button>`}
       <button type="button" class="small-btn" data-notify-owner="${esc(l.id)}">🔔 Notify Owner</button>
-      ${waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`, '💬 WhatsApp')}
+      ${waPhoneValid(l.mobile)
+        ? waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`, '💬 WhatsApp')
+        : `<span class="wa-issue"><span class="wa-issue-label">⚠️ Owner ka mobile number sahi nahi hai (${esc(l.mobile || 'nahi hai')}) — WhatsApp nahi khulega, Notify Owner use karo.</span></span>`}
     </div>`;
 }
 function renderAdminLibraries() {

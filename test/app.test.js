@@ -1385,3 +1385,46 @@ test('student history text/date saves; plan price and platform settings save', a
     assert.equal(s.banner, 'Welcome');
   } finally { ctx.server.close(); }
 });
+
+/* ---------------- seat tiles + simple WhatsApp link audit (frontend) ---------------- */
+test('frontend: clean seat tiles, no arrows, wa.me links normalised + khola tracking', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  // Seat tiles: icon + number + short first name only; no arrows/buttons on tile.
+  assert.ok(!src.includes('◀') && !src.includes('▶'), 'no seat move arrows');
+  assert.ok(!src.includes('data-seat-move') && !src.includes('seat-assign-btn'), 'no clutter buttons on seat tile');
+  assert.match(src, /seat seat-tile/);
+  assert.match(src, /seat-tile-no/);
+  assert.match(src, /seat-tile-name/);
+  assert.match(src, /seat-detail-sheet/, 'whole-tile tap opens seat detail sheet');
+  // WhatsApp: wa.me only for a valid Indian mobile, big green buttons,
+  // tappable fix actions instead of dead muted text, khola timestamp saved.
+  assert.match(src, /https:\/\/wa\.me\/\$\{waPhone\(phone\)\}/);
+  assert.match(src, /waPhoneValid = \(phone\) => \/\^91\[6-9\]\\d\{9\}\$\//);
+  assert.match(src, /wa-btn wa-big/);
+  assert.match(src, /data-wa-enable-consent/);
+  assert.match(src, /data-wa-fix/);
+  assert.match(src, /lastWhatsappOpenedAt/);
+  assert.match(src, /WhatsApp khola/);
+  assert.ok(!src.includes('No WhatsApp consent/number'), 'no dead muted WhatsApp text');
+});
+
+test('whatsapp-opened history entry survives workspace sanitise round-trip', () => {
+  const ws = sanitiseWorkspace({
+    settings: { totalSeats: 10, libraryName: 'Khola Library' },
+    students: [{
+      name: 'Khola Student', gender: 'boy', phone: '9876543210', fee: 1000, paidAmount: 0,
+      whatsappConsent: true,
+      history: [{
+        id: 'hist-wa-1', type: 'whatsapp-opened', date: '2026-01-02',
+        createdAt: '2026-01-02T04:30:00.000Z',
+        text: 'WhatsApp khola (message ready tha, Send dabana owner ka kaam hai) — fees due ₹1000',
+      }],
+    }],
+  }, {}, { validateConflicts: false });
+  const entry = ws.students[0].history.find((h) => h.type === 'whatsapp-opened');
+  assert.ok(entry, 'whatsapp-opened entry kept');
+  assert.equal(entry.createdAt, '2026-01-02T04:30:00.000Z');
+  assert.match(entry.text, /WhatsApp khola/);
+});

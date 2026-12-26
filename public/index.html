@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#1d4ed8">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#1d4ed8">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1220">
 <title>Library On Autopilot — Study Library SaaS Dashboard</title>
 <meta name="description" content="Library On Autopilot — study library seat map, fees, finance, attendance and student portal.">
 <meta property="og:title" content="Library On Autopilot">
@@ -16,6 +18,7 @@
 
 <!-- ============ AUTH ============ -->
 <main id="authView" class="auth-wrap">
+  <div class="auth-glow" aria-hidden="true"></div>
   <div class="auth-card">
     <div class="auth-top">
       <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
@@ -227,6 +230,7 @@
 <!-- Generic modal -->
 <div id="modalBackdrop" class="modal-backdrop hidden">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="modal-head">
       <h3 id="modalTitle"></h3>
       <button type="button" class="ghost icon-btn" id="modalClose" aria-label="Close dialog">✕</button>
