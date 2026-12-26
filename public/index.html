@@ -2,7 +2,8 @@
 <html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#1d4ed8">
 <title>Library On Autopilot — Study Library SaaS Dashboard</title>
 <meta name="description" content="Library On Autopilot — study library seat map, fees, finance, attendance and student portal.">
 <meta property="og:title" content="Library On Autopilot">
@@ -33,6 +34,7 @@
       <p class="auth-features" aria-label="What this app does">
         <span>🪑 Live Seat Map</span><span>💬 WhatsApp Fee Reminders</span><span>💰 Fees &amp; Finance</span><span>🎓 Student Portal</span>
       </p>
+      <p class="hint">📱 Phone par bhi pura dashboard — seats, fees, attendance sab server par safe save hota hai.</p>
       <p class="legend-line" aria-label="Seat colours">
         <span class="badge boy">♂ Boy · Red</span>
         <span class="badge girl">♀ Girl · Blue</span>
@@ -69,6 +71,17 @@
         <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
       <button class="primary" type="submit">Request Password Reset</button>
       <p class="hint"><button type="button" id="forgotBackBtn" class="link-btn">← Back to Sign In</button></p>
+    </form>
+
+    <form id="resetConfirmForm" class="auth-form hidden">
+      <h2 class="admin-title">Naya Password Banao</h2>
+      <p class="hint">Email link se aaye ho. Naya password banao, phir sign in karo.</p>
+      <label><span>New Password (min 6)</span>
+        <input name="newPassword" type="password" autocomplete="new-password" required minlength="6"></label>
+      <label><span>Confirm New Password</span>
+        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6"></label>
+      <button class="primary" type="submit">Password Save Karo</button>
+      <p class="hint"><button type="button" id="resetBackBtn" class="link-btn">← Back to Sign In</button></p>
     </form>
 
     <form id="signupForm" class="auth-form hidden">

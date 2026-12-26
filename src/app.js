@@ -25,7 +25,7 @@ const OWNER_COOKIE = 'loa_session';
 const STUDENT_COOKIE = 'loa_student_session';
 const ADMIN_COOKIE = 'loa_admin_session';
 const DEV_ADMIN_SETUP_CODE = 'dev-admin-setup'; // local dev only, never in production
-const MAX_BODY = 2 * 1024 * 1024;
+const MAX_BODY = 4 * 1024 * 1024; // whole-workspace PUT incl. branding images
 
 function createApp({ db, env = process.env } = {}) {
   if (!db) throw new Error('createApp requires a db adapter');
@@ -53,10 +53,16 @@ function createApp({ db, env = process.env } = {}) {
   function readBody(req) {
     return new Promise((resolve, reject) => {
       let size = 0;
+      let rejected = false;
       const chunks = [];
       req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BODY) { reject(Object.assign(new Error('Request body too large.'), { status: 413 })); req.destroy(); return; }
+        if (size > MAX_BODY) {
+          // Respond 413 cleanly instead of destroying the socket (mobile
+          // clients otherwise see a bare network error, not the reason).
+          if (!rejected) { rejected = true; reject(Object.assign(new Error('Data bahut bada hai. Badi photo/logo hata kar phir save karo.'), { status: 413 })); }
+          return;
+        }
         chunks.push(chunk);
       });
       req.on('end', () => {
@@ -72,7 +78,11 @@ function createApp({ db, env = process.env } = {}) {
     const out = {};
     for (const part of String(req.headers.cookie || '').split(';')) {
       const idx = part.indexOf('=');
-      if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+      if (idx > 0) {
+        const raw = part.slice(idx + 1).trim();
+        try { out[part.slice(0, idx).trim()] = decodeURIComponent(raw); }
+        catch { out[part.slice(0, idx).trim()] = raw; } // malformed cookie must not 500 every route
+      }
     }
     return out;
   }
@@ -86,7 +96,11 @@ function createApp({ db, env = process.env } = {}) {
 
   function rateLimited(req, key) {
     const now = Date.now();
-    const id = `${req.socket.remoteAddress || 'unknown'}|${key}`;
+    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const id = `${fwd || req.socket.remoteAddress || 'unknown'}|${key}`;
+    if (authAttempts.size > 5000) { // prune expired so the map cannot leak
+      for (const [k, v] of authAttempts) if (v.resetAt < now) authAttempts.delete(k);
+    }
     const entry = authAttempts.get(id);
     if (!entry || entry.resetAt < now) {
       authAttempts.set(id, { count: 1, resetAt: now + 15 * 60 * 1000 });
@@ -182,7 +196,7 @@ function createApp({ db, env = process.env } = {}) {
     const plan = (raw && typeof raw === 'object') ? raw : {};
     const name = typeof plan.name === 'string' ? plan.name.trim().slice(0, 80) : '';
     if (!name) return null;
-    const monthlyFee = Number(plan.monthlyFee);
+    const monthlyFee = Number(plan.monthlyFee ?? plan.price);
     const id = (typeof plan.id === 'string' && plan.id.trim()
       ? plan.id.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
       : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')) || newId();
@@ -194,6 +208,9 @@ function createApp({ db, env = process.env } = {}) {
         ? Math.round(Number(plan.maxSeats)) : null,
       maxStudents: Number.isFinite(Number(plan.maxStudents)) && Number(plan.maxStudents) > 0
         ? Math.round(Number(plan.maxStudents)) : null,
+      price: Number.isFinite(monthlyFee) ? Math.max(0, Math.round(monthlyFee * 100) / 100) : 0,
+      durationDays: Number.isFinite(Number(plan.durationDays)) && Number(plan.durationDays) > 0
+        ? Math.round(Number(plan.durationDays)) : 30,
       features: Array.isArray(plan.features)
         ? plan.features.slice(0, 30).map((f) => String(f).slice(0, 200)) : [],
       active: plan.active !== false,
@@ -202,7 +219,11 @@ function createApp({ db, env = process.env } = {}) {
   function sanitisePlatformSettings(input, existing) {
     const base = existing || defaultPlatformSettings();
     const src = stripSecrets((input && typeof input === 'object') ? input : {});
-    const branding = { ...base.branding, ...((src.branding && typeof src.branding === 'object') ? src.branding : {}) };
+    const flat = {};
+    for (const k of ['platformName', 'supportEmail', 'supportPhone', 'logoUrl', 'primaryColor', 'secondaryColor']) {
+      if (typeof src[k] === 'string') flat[k] = src[k];
+    }
+    const branding = { ...base.branding, ...((src.branding && typeof src.branding === 'object') ? src.branding : {}), ...flat };
     for (const key of Object.keys(branding)) {
       branding[key] = typeof branding[key] === 'string' ? branding[key].slice(0, 500) : '';
     }
@@ -218,7 +239,22 @@ function createApp({ db, env = process.env } = {}) {
     };
     const plans = Array.isArray(src.plans)
       ? src.plans.map(sanitisePlan).filter(Boolean).slice(0, 50) : base.plans;
-    return { branding, plans, integrations, templates };
+    const general = { ...(base.general || {}) };
+    if (Number.isFinite(Number(src.defaultMonthlyFee))) general.defaultMonthlyFee = Math.max(0, Number(src.defaultMonthlyFee));
+    if (Number.isFinite(Number(src.trialDays))) general.trialDays = Math.max(0, Math.round(Number(src.trialDays)));
+    if (typeof src.banner === 'string') general.banner = src.banner.slice(0, 1000);
+    if (typeof src.signupsOpen === 'boolean') general.signupsOpen = src.signupsOpen;
+    if (typeof src.maintenanceMode === 'boolean') general.maintenanceMode = src.maintenanceMode;
+    return {
+      branding, plans, integrations, templates, general,
+      // Flat mirrors so the admin form reads back exactly what it saved.
+      platformName: branding.platformName, supportEmail: branding.supportEmail,
+      supportPhone: branding.supportPhone, logoUrl: branding.logoUrl,
+      primaryColor: branding.primaryColor, secondaryColor: branding.secondaryColor,
+      defaultMonthlyFee: general.defaultMonthlyFee ?? '', trialDays: general.trialDays ?? '',
+      banner: general.banner || '', signupsOpen: general.signupsOpen !== false,
+      maintenanceMode: Boolean(general.maintenanceMode),
+    };
   }
   async function getPlatformSettings() {
     const stored = db.getPlatformSettings ? await db.getPlatformSettings() : null;
@@ -272,6 +308,31 @@ function createApp({ db, env = process.env } = {}) {
       workspace = await db.saveWorkspace(account.id, migrated);
     }
     return workspace;
+  }
+
+  // Merge server-side chat/notifications into an owner PUT so a stale
+  // browser tab can never erase a student message or admin notification
+  // that arrived after the tab loaded. Owner edits (reply/resolve/read)
+  // still win for records the tab already knew about.
+  function mergeServerOwned(clean, existing) {
+    const convById = new Map((clean.conversations || []).map((c) => [c.id, c]));
+    for (const old of existing.conversations || []) {
+      const cur = convById.get(old.id);
+      if (!cur) { clean.conversations.push(old); continue; }
+      const known = new Set(cur.messages.map((m) => m.id));
+      const fresh = old.messages.filter((m) => !known.has(m.id));
+      if (fresh.length) {
+        cur.messages = [...cur.messages, ...fresh]
+          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+        if (fresh.some((m) => m.sender === 'student')) cur.status = 'open';
+        cur.updatedAt = old.updatedAt > cur.updatedAt ? old.updatedAt : cur.updatedAt;
+      }
+    }
+    const notifIds = new Set((clean.notifications || []).map((n) => n.id));
+    for (const old of existing.notifications || []) {
+      if (!notifIds.has(old.id)) clean.notifications.push(old);
+    }
+    return clean;
   }
   async function requireStudent(req, res) {
     const token = parseCookies(req)[STUDENT_COOKIE];
@@ -703,7 +764,11 @@ function createApp({ db, env = process.env } = {}) {
     const dueAmount = Math.max(0, (student.fee || 0) - (student.paidAmount || 0));
     const broadcasts = (data.broadcasts || []).filter((b) => {
       if (b.status && b.status !== 'sent') return false;
-      if (b.audience === 'custom') return (b.recipientIds || []).includes(student.studentId);
+      if (Array.isArray(b.recipientIds) && b.recipientIds.length) {
+        return b.recipientIds.includes(student.studentId);
+      }
+      if (b.audience === 'custom' || b.audience === 'boy' || b.audience === 'girl'
+        || String(b.audience || '').startsWith('shift:')) return false;
       if (b.audience === 'due') return dueAmount > 0;
       if (b.audience === 'paid') return dueAmount <= 0;
       if (b.audience === 'inactive') return false;
@@ -1610,11 +1675,12 @@ function createApp({ db, env = process.env } = {}) {
           // /api/owner/whatsapp/*). Preserving the stored copies stops a
           // stale browser tab from resurrecting a cancelled reminder.
           const existingWs = await loadWorkspace(account);
-          const existingWa = sanitiseWorkspace(
-            existingWs.data, account, { validateConflicts: false }).whatsapp;
-          clean.whatsapp.schedule = existingWa.schedule;
-          clean.whatsapp.queue = existingWa.queue;
+          const existingClean = sanitiseWorkspace(
+            existingWs.data, account, { validateConflicts: false });
+          clean.whatsapp.schedule = existingClean.whatsapp.schedule;
+          clean.whatsapp.queue = existingClean.whatsapp.queue;
           clean.whatsapp.deliveryLog = [];
+          mergeServerOwned(clean, existingClean);
           const saved = await db.saveWorkspace(account.id, clean);
           return sendJson(res, 200, {
             workspace: saved.data, version: saved.version, updatedAt: saved.updatedAt,

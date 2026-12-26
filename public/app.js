@@ -10,7 +10,7 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }; // local date (IST), not UTC
 const monthOf = (d) => String(d || '').slice(0, 7);
 const thisMonth = () => today().slice(0, 7);
 const uid = (p) => p + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -89,11 +89,19 @@ $$('.lang-btn').forEach((b) => b.addEventListener('click', () => {
 
 /* ---------- api / toast ---------- */
 async function api(pathname, options = {}) {
-  const res = await fetch(pathname, {
-    method: options.method || 'GET',
-    headers: { 'Content-Type': 'application/json' },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch(pathname, {
+      method: options.method || 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined,
+    });
+  } catch (e) {
+    const err = new Error('Internet slow hai ya connection gaya. Dobara try karo — data save nahi hua.');
+    err.code = 'NETWORK';
+    throw err;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || data.message || 'Something went wrong. Please try again.');
@@ -113,8 +121,21 @@ function toast(msg, kind) {
 }
 const toastOk = (m) => toast(m, 'ok');
 const toastErr = (m) => toast(m, 'error');
-function showAuthError(msg) { const el = $('#authError'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
+function showAuthError(msg) {
+  const el = $('#authError');
+  el.textContent = msg || '';
+  el.classList.toggle('hidden', !msg);
+  if (msg) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); toastErr(msg); }
+}
 function showAuthOk(msg) { const el = $('#authOk'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
+function resetUiState() {
+  section = 'overview'; studentSearch = ''; studentStatusFilter = '';
+  studentShiftFilter = ''; studentGenderFilter = ''; studentFeeFilter = '';
+  seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = '';
+  selectedConversationId = null; workspace = null; account = null;
+  document.documentElement.removeAttribute('style');
+  document.body.classList.remove('mobile-menu-open');
+}
 function showView(name) {
   $('#authView').classList.toggle('hidden', name !== 'auth');
   $('#studentView').classList.toggle('hidden', name !== 'student');
@@ -125,7 +146,9 @@ function download(filename, content, type) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([content], { type: type || 'text/plain' }));
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 function printHtml(html) {
@@ -221,7 +244,7 @@ function normalizeWorkspace(ws) {
   if (!Array.isArray(w.shifts) || !w.shifts.length) w.shifts = DEFAULT_SHIFTS.map((s) => ({ ...s }));
   w.shifts = w.shifts.map((s, i) => (typeof s === 'string'
     ? { id: 'shift-' + i, name: s, start: '', end: '', fee: 0 }
-    : { id: s.id || 'shift-' + i, name: s.name || 'Shift ' + (i + 1), start: s.start || s.startTime || '', end: s.end || s.endTime || '', startTime: s.startTime || s.start || '', endTime: s.endTime || s.end || '', fee: num(s.fee) }));
+    : { id: s.id || 'shift-' + i, name: s.name || 'Shift ' + (i + 1), start: s.start || s.startTime || '', end: s.end || s.endTime || '', startTime: s.startTime || s.start || '', endTime: s.endTime || s.end || '', fee: num(s.fee), active: s.active !== false }));
 
   w.seatLayout = (w.seatLayout && typeof w.seatLayout === 'object') ? w.seatLayout : {};
   w.seatLayout.floors = Array.isArray(w.seatLayout.floors) ? w.seatLayout.floors : [];
@@ -249,7 +272,8 @@ function normalizeWorkspace(ws) {
       id: s.id || uid('stu'), studentId: s.studentId || '', name: s.name || '', gender: genderOf(s),
       phone: s.phone || '', email: s.email || '', dob: s.dob || '', address: s.address || '',
       emergencyContact: s.emergencyContact || '', seat: seatLabel ? (Number(seatLabel) || seatLabel) : null,
-      seatId: matched ? matched.id : (s.seatId || null), shift: s.shift || 'Full-Day',
+      seatId: matched ? matched.id : (s.seatId || null), shift: s.shift || 'Full-Day', shiftId: s.shiftId || '',
+      admissionDate: s.admissionDate || s.joinedDate || '', emergencyName: s.emergencyName || '', emergencyPhone: s.emergencyPhone || '',
       fee: num(s.fee), paidAmount: num(s.paidAmount), securityDeposit: num(s.securityDeposit),
       dueDate: s.dueDate || '', joinedDate: s.joinedDate || '', membershipStatus: s.membershipStatus || 'active',
       whatsappConsent: s.whatsappConsent !== false, notes: s.notes || '',
@@ -261,30 +285,37 @@ function normalizeWorkspace(ws) {
     id: p.id || uid('pay'), studentId: p.studentId || '', studentName: p.studentName || '',
     amount: num(p.amount), method: p.method || 'Cash', date: p.date || '', receiptNo: p.receiptNo || '',
     type: p.type === 'security-deposit' ? 'security-deposit' : (p.type || 'fee'), status: p.status || 'completed', note: p.note || '',
+    category: p.category || '', transactionId: p.transactionId || '',
   }));
   w.expenses = (Array.isArray(w.expenses) ? w.expenses : []).map((e) => ({
     id: e.id || uid('exp'), title: e.title || '', category: e.category || 'Other',
-    amount: num(e.amount), date: e.date || '', note: e.note || '',
+    amount: num(e.amount), date: e.date || '', note: e.note || '', method: e.method || '', recurring: Boolean(e.recurring),
   }));
   w.incomeEntries = (Array.isArray(w.incomeEntries) ? w.incomeEntries : []).map((e) => ({
     id: e.id || uid('inc'), title: e.title || '', category: e.category || 'Other Income',
-    amount: num(e.amount), date: e.date || '', note: e.note || '',
+    amount: num(e.amount), date: e.date || '', note: e.note || '', method: e.method || '', status: e.status || 'paid',
   }));
   w.broadcasts = (Array.isArray(w.broadcasts) ? w.broadcasts : []).map((b) => ({
-    id: b.id || uid('bc'), message: b.message || '', audience: b.audience || 'all',
-    type: b.type || 'announcement', date: b.date || '', recipientIds: Array.isArray(b.recipientIds) ? b.recipientIds : [],
+    id: b.id || uid('bc'), title: b.title || '', message: b.message || '', audience: b.audience || 'all',
+    type: b.type || 'announcement', date: b.date || b.createdAt || '', createdAt: b.createdAt || b.date || '',
+    status: b.status || 'sent', history: Array.isArray(b.history) ? b.history : [],
+    recipientIds: Array.isArray(b.recipientIds) ? b.recipientIds : [],
   }));
   w.conversations = (Array.isArray(w.conversations) ? w.conversations : []).map((c) => ({
     id: c.id || uid('conv'), studentId: c.studentId || '', studentName: c.studentName || '',
     subject: c.subject || 'Message', category: c.category || 'general', status: c.status || 'open',
+    createdAt: c.createdAt || '', updatedAt: c.updatedAt || '',
     messages: (Array.isArray(c.messages) ? c.messages : []).map((m) => ({
-      sender: m.sender || 'student', body: m.body || m.message || '',
-      createdAt: m.createdAt || m.date || '', read: Boolean(m.read),
+      id: m.id || '', sender: m.sender || 'student', body: m.body || m.message || '',
+      createdAt: m.createdAt || m.date || '', read: Boolean(m.read || m.readAt),
+      readAt: m.readAt || (m.read ? new Date().toISOString() : null),
     })),
   }));
   w.notifications = (Array.isArray(w.notifications) ? w.notifications : []).map((n) => ({
     id: n.id || uid('notif'), title: n.title || '', message: n.message || '',
-    date: n.date || n.createdAt || '', read: Boolean(n.read || n.readAt), type: n.type || 'info',
+    date: n.date || n.createdAt || '', createdAt: n.createdAt || n.date || '',
+    read: Boolean(n.read || n.readAt), readAt: n.readAt || (n.read ? new Date().toISOString() : null),
+    type: n.type || 'info', studentId: n.studentId || null,
   }));
   w.whatsapp = (w.whatsapp && typeof w.whatsapp === 'object') ? w.whatsapp : {};
   w.whatsapp.templates = Array.isArray(w.whatsapp.templates) ? w.whatsapp.templates : [];
@@ -303,26 +334,46 @@ async function loadWorkspace() {
   applyBranding();
 }
 let saveTimer = null;
-async function saveWorkspace(successMsg) {
+let saveChain = Promise.resolve();
+let lastSaveFailed = false;
+let workspaceDirty = 0; // bumped by every saveWorkspace call (mutation marker)
+function saveWorkspace(successMsg) {
+  // Serialize saves: rapid taps (attendance, seat moves) queue up instead
+  // of racing each other and losing the earlier change.
+  workspaceDirty += 1;
+  const run = () => doSaveWorkspace(successMsg);
+  const result = saveChain.then(run, run);
+  saveChain = result.then(() => {}, () => {});
+  return result;
+}
+async function doSaveWorkspace(successMsg) {
   const statusEl = $('#saveStatus');
-  if (statusEl) statusEl.textContent = 'Saving…';
+  if (statusEl) { statusEl.textContent = 'Saving… ⏳'; statusEl.classList.remove('save-status-btn'); }
+  const dirtyAtStart = workspaceDirty;
   try {
     const data = await api('/api/workspace', { method: 'PUT', body: { workspace, version: workspaceVersion } });
-    if (data.workspace) workspace = normalizeWorkspace(data.workspace);
+    // If the user made another change while this save was in flight, keep
+    // the local copy (with that change); the queued save will persist it.
+    if (data.workspace && workspaceDirty === dirtyAtStart) workspace = normalizeWorkspace(data.workspace);
     if (data.version !== undefined) workspaceVersion = data.version;
     if (Array.isArray(data.reminders)) serverReminders = data.reminders;
     if (data.analytics) serverAnalytics = data.analytics;
     applyBranding();
+    lastSaveFailed = false;
     if (statusEl) statusEl.textContent = 'Saved ✓';
     if (successMsg) toastOk(successMsg);
     return true;
   } catch (err) {
-    if (statusEl) statusEl.textContent = 'Save failed: ' + err.message;
-    toastErr('Save failed: ' + err.message);
+    lastSaveFailed = true;
+    if (statusEl) {
+      statusEl.textContent = '⚠ Save nahi hua — dobara try karne ke liye yahan tap karo';
+      statusEl.classList.add('save-status-btn');
+    }
+    toastErr('Save nahi hua: ' + err.message);
     return false;
   } finally {
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { if (statusEl) statusEl.textContent = ''; }, 3500);
+    saveTimer = setTimeout(() => { if (statusEl && !lastSaveFailed) statusEl.textContent = ''; }, 3500);
   }
 }
 const cur = () => (workspace && workspace.settings.currency) || '₹';
@@ -339,8 +390,9 @@ const waPhone = (phone) => {
 const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;
 /* target="_top": opens WhatsApp reliably even inside an embedded frame;
    target="_blank" popups get blocked there. Message stays pre-filled. */
+const waTarget = () => (window.top !== window.self ? '_top' : '_blank');
 const waAnchor = (phone, text, label, cls) =>
-  `<a class="${cls || 'small-btn wa-btn'}" target="_top" rel="noopener" href="${waLink(phone, text)}" aria-label="${esc(label.replace(/<[^>]*>/g, ''))} on WhatsApp (message ready, one tap to send)">${label}</a>`;
+  `<a class="${cls || 'small-btn wa-btn'}" target="${waTarget()}" rel="noopener" href="${waLink(phone, text)}" aria-label="${esc(label.replace(/<[^>]*>/g, ''))} on WhatsApp (message ready, one tap to send)">${label}</a>`;
 const fillWaTemplate = (tpl, vals) => String(tpl || '')
   .replaceAll('{name}', vals.name || '').replaceAll('{amount}', String(vals.amount ?? ''))
   .replaceAll('{library}', vals.library || '').replaceAll('{dueDate}', vals.dueDate || '');
@@ -508,7 +560,7 @@ function openModal(title, bodyHtml, onSubmit, submitLabel) {
   $('#modalBackdrop').classList.remove('hidden');
   $('#modalCancel').addEventListener('click', closeModal);
   const first = $('#modalForm').querySelector('input,select,textarea');
-  if (first) first.focus();
+  if (first && window.innerWidth > 860) first.focus();
 }
 function modalError(msg) {
   const el = $('#modalError');
@@ -532,7 +584,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal
 
 /* ---------- auth tabs ---------- */
 function showAuthForm(which) {
-  ['signinForm', 'signupForm', 'studentForm', 'adminForm', 'forgotForm'].forEach((id) =>
+  ['signinForm', 'signupForm', 'studentForm', 'adminForm', 'forgotForm', 'resetConfirmForm'].forEach((id) =>
     $('#' + id).classList.toggle('hidden', id !== which));
   $$('.tab').forEach((t) => t.classList.toggle('active',
     (which === 'signinForm' && t.dataset.tab === 'signin') ||
@@ -554,6 +606,25 @@ async function loadLibraries() {
   } catch (err) { showAuthError(err.message); }
 }
 $('#forgotBtn').addEventListener('click', () => { showAuthError(''); showAuthOk(''); showAuthForm('forgotForm'); });
+const resetTokenParam = new URLSearchParams(window.location.search).get('resetToken') || '';
+const resetBackBtn = $('#resetBackBtn');
+if (resetBackBtn) resetBackBtn.addEventListener('click', () => showAuthForm('signinForm'));
+const resetConfirmForm = $('#resetConfirmForm');
+if (resetConfirmForm) resetConfirmForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  if (fd.get('newPassword') !== fd.get('confirmPassword')) { showAuthError('Dono password same nahi hain.'); return; }
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true; showAuthError(''); showAuthOk('');
+  try {
+    const data = await api('/api/auth/password-reset/confirm', {
+      method: 'POST', body: { token: resetTokenParam, newPassword: fd.get('newPassword') },
+    });
+    showAuthOk(data.message || 'Password updated. Ab sign in karo.');
+    history.replaceState(null, '', window.location.pathname);
+    showAuthForm('signinForm');
+  } catch (err) { showAuthError(err.message); } finally { btn.disabled = false; }
+});
 $('#forgotBackBtn').addEventListener('click', () => showAuthForm('signinForm'));
 $('#forgotForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -623,7 +694,7 @@ $('#signupForm').addEventListener('submit', async (e) => {
 });
 $('#signOutBtn').addEventListener('click', async () => {
   await api('/api/auth/signout', { method: 'POST' }).catch(() => {});
-  account = null; workspace = null; ownerNotices = null; ownerNotifications = []; whatsappState = null;
+  ownerNotices = null; ownerNotifications = []; whatsappState = null; resetUiState();
   $('#ownerNotice').innerHTML = '';
   showView('auth'); showAuthForm('signinForm');
 });
@@ -683,7 +754,7 @@ function integrationsHtml() {
     ['razorpay', '💳 Razorpay Payments', 'Online fee collection needs Razorpay key ID + secret. Until then, collect Cash/UPI manually and record it here.'],
     ['email', '✉️ Email / Password Reset', 'Password-reset and email receipts need an email provider (SMTP/API key).'],
     ['sms', '📱 SMS', 'SMS reminders/reset codes need an SMS provider account.'],
-    ['domain', '🌐 Custom Domain', 'A custom domain needs DNS setup with your hosting provider.'],
+    ['customDomain', '🌐 Custom Domain', 'A custom domain needs DNS setup with your hosting provider.'],
   ];
   return `<div class="grid2">
     <div class="card flush"><h3>💬 Simple WhatsApp</h3>
@@ -725,6 +796,7 @@ $('#studentForm').addEventListener('submit', async (e) => {
 });
 $('#studentSignOut').addEventListener('click', async () => {
   await api('/api/student/signout', { method: 'POST' }).catch(() => {});
+  resetUiState();
   showView('auth'); showAuthForm('studentForm');
 });
 async function loadStudentPortal() {
@@ -819,7 +891,7 @@ async function loadStudentPortal() {
     </div>
     <div class="card"><h3>🧮 Pro-Rata Fee Calculator</h3>
       <div class="grid3">
-        <label><span>Monthly Fee (${esc(currency)})</span><input id="stuCalcFee" type="number" min="0" value="${num(s.fee) || 1000}"></label>
+        <label><span>Monthly Fee (${esc(currency)})</span><input id="stuCalcFee" type="number" min="0" step="any" inputmode="decimal" value="${num(s.fee) || 1000}"></label>
         <label><span>From Date</span><input id="stuCalcFrom" type="date" value="${today()}"></label>
         <label><span>To Date</span><input id="stuCalcTo" type="date" value="${today()}"></label>
       </div>
@@ -904,6 +976,12 @@ if (quickSearchBtn) quickSearchBtn.addEventListener('click', () => {
 });
 const quickWaBtn = $('#quickWaBtn');
 if (quickWaBtn) quickWaBtn.addEventListener('click', () => goSection('whatsapp'));
+const saveStatusEl = $('#saveStatus');
+if (saveStatusEl) saveStatusEl.addEventListener('click', async () => {
+  if (!lastSaveFailed || !workspace) return;
+  const ok = await saveWorkspace('Saved ✓');
+  if (ok) renderDashboard();
+});
 const quickAddBtn = $('#quickAddBtn');
 if (quickAddBtn) quickAddBtn.addEventListener('click', () => { if (workspace) openStudentModal(null, {}); });
 function unreadChatCount() {
@@ -1204,7 +1282,7 @@ function renderSeats() {
         if (v && !layout[key].includes(v)) layout[key].push(v);
       });
       workspace.settings.totalSeats = layout.seats.length;
-      await saveWorkspace('Seat added ✓'); renderDashboard(); return true;
+      const ok = await saveWorkspace('Seat added ✓'); renderDashboard(); return ok;
     });
   });
   $$('[data-layout-add]').forEach((b) => b.addEventListener('click', () => {
@@ -1216,7 +1294,7 @@ function renderSeats() {
       const v = String(fd.get('value')).trim();
       if (!v) return false;
       if (!layout[key].includes(v)) layout[key].push(v);
-      await saveWorkspace(`${singular} added ✓`); renderDashboard(); return true;
+      const ok = await saveWorkspace(`${singular} added ✓`); renderDashboard(); return ok;
     });
   }));
   $$('[data-layout-remove]').forEach((b) => b.addEventListener('click', async () => {
@@ -1330,7 +1408,7 @@ function openSeatDetails(seatId) {
     seat.floor = fd.get('floor'); seat.section = fd.get('section'); seat.row = fd.get('row');
     const occ = occupantOfSeat(seat, seatShift);
     if (occ) occ.seat = Number(label) || label;
-    await saveWorkspace('Seat saved ✓'); renderDashboard(); return true;
+    const ok = await saveWorkspace('Seat saved ✓'); renderDashboard(); return ok;
   });
   const editBtn = $('#seatEditStudent');
   if (editBtn) editBtn.addEventListener('click', () => { closeModal(); openStudentModal(occupant, {}); });
@@ -1590,9 +1668,9 @@ function openStudentModal(student, preset) {
       <label><span>Seat</span><select name="seatId">${seatOptionsHtml(s.seatId, s.seat)}</select></label>
       <label><span>Shift</span><select name="shift">${workspace.shifts.map((sh) =>
         `<option ${sh.name === s.shift ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select></label>
-      <label><span>Monthly Fee (${esc(cur())})</span><input name="fee" type="number" min="0" required value="${esc(s.fee)}"></label>
-      <label><span>Paid Amount (${esc(cur())}) — above fee = advance</span><input name="paidAmount" type="number" min="0" value="${num(s.paidAmount)}"></label>
-      <label><span>Security Deposit (${esc(cur())})</span><input name="securityDeposit" type="number" min="0" value="${num(s.securityDeposit)}"></label>
+      <label><span>Monthly Fee (${esc(cur())})</span><input name="fee" type="number" min="0" step="any" inputmode="decimal" required value="${esc(s.fee)}"></label>
+      <label><span>Paid Amount (${esc(cur())}) — above fee = advance</span><input name="paidAmount" type="number" min="0" step="any" inputmode="decimal" value="${num(s.paidAmount)}"></label>
+      <label><span>Security Deposit (${esc(cur())})</span><input name="securityDeposit" type="number" min="0" step="any" inputmode="decimal" value="${num(s.securityDeposit)}"></label>
       <label><span>Membership Status</span><select name="membershipStatus">
         <option value="active" ${s.membershipStatus === 'active' ? 'selected' : ''}>Active</option>
         <option value="inactive" ${s.membershipStatus !== 'active' ? 'selected' : ''}>Inactive</option></select></label>
@@ -1604,6 +1682,11 @@ function openStudentModal(student, preset) {
     <label><span>Notes</span><textarea name="notes" rows="2">${esc(s.notes || '')}</textarea></label>
     ${student && student.seat ? '<button type="button" class="danger-btn" id="modalRemoveSeat">Remove from Seat</button>' : ''}
   `, async (fd) => {
+    const phoneDigits = String(fd.get('phone') || '').replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+    if (!/^[6-9]\d{9}$/.test(phoneDigits)) {
+      modalError('Sahi 10-digit mobile number dalo (jaise 9876543210). WhatsApp aur Student Portal isi number se chalega.');
+      return false;
+    }
     const seatId = fd.get('seatId') || null;
     const seat = seatId ? workspace.seatLayout.seats.find((x) => x.id === seatId) : null;
     const shiftVal = fd.get('shift');
@@ -1634,7 +1717,7 @@ function openStudentModal(student, preset) {
       }
       workspace.students = workspace.students.map((x) => (x.studentId === student.studentId ? record : x));
     } else {
-      workspace.students.push(record); // server assigns the stable STU-xxx ID
+      if (!workspace.students.some((x) => x.id === record.id)) workspace.students.push(record); // retry-safe; server assigns STU-xxx ID
     }
     const ok = await saveWorkspace(student ? 'Student updated ✓' : 'Student added ✓');
     renderDashboard();
@@ -1663,7 +1746,7 @@ function openStudentHistory(s) {
     </div>
     <h4>Timeline</h4>
     ${(s.history || []).length ? `<ul>${[...s.history].reverse().map((h) =>
-      `<li><span class="muted">${esc(String(h.date || '').slice(0, 10))}</span> — ${esc(h.text || h.event || '')}</li>`).join('')}</ul>`
+      `<li><span class="muted">${esc(String(h.date || '').slice(0, 10))}</span> — ${esc(h.text || h.note || h.event || '')}</li>`).join('')}</ul>`
       : '<p class="muted">No history events recorded yet. Transfers, payments and status changes will appear here.</p>'}
     ${s.notes ? `<h4>Notes</h4><p>${esc(s.notes)}</p>` : ''}
   `, async () => true, 'Close');
@@ -1705,18 +1788,18 @@ function openTransferModal(s) {
     s.seatId = seat ? seat.id : null;
     s.shift = shiftVal;
     addHistory(s, `Transferred ${from} → Seat ${s.seat ?? '—'}/${s.shift}${fd.get('reason') ? ' (' + fd.get('reason') + ')' : ''}`);
-    await saveWorkspace('Student transferred ✓'); renderDashboard(); return true;
+    const ok = await saveWorkspace('Student transferred ✓'); renderDashboard(); return ok;
   }, 'Transfer');
 }
 
 /* ---------- shifts ---------- */
 function shiftConflict(candidate, ignoreId) {
+  // Overlapping shifts are allowed (Morning + Exam Preparation etc.).
+  // Seat sharing is prevented at student-assignment time instead, so
+  // editing a shift fee/name must never be blocked by another shift.
   if (!candidate.start || !candidate.end) return null;
-  if (candidate.end <= candidate.start) return 'End time must be after start time.';
-  const clash = workspace.shifts.find((s) => s.id !== ignoreId && s.start && s.end &&
-    candidate.start < s.end && s.start < candidate.end &&
-    candidate.name !== 'Full-Day' && s.name !== 'Full-Day');
-  return clash ? `Time conflict with "${clash.name}" (${clash.start}–${clash.end}). Students in overlapping shifts cannot share a seat.` : null;
+  if (candidate.end === candidate.start) return 'End time start time se alag rakho.';
+  return null;
 }
 function renderShifts() {
   const rows = workspace.shifts.map((sh) => {
@@ -1741,7 +1824,7 @@ function renderShifts() {
       <div class="grid3">
         <label><span>Start Time</span><input name="start" type="time" value="${esc(sh.start || '')}"></label>
         <label><span>End Time</span><input name="end" type="time" value="${esc(sh.end || '')}"></label>
-        <label><span>Monthly Fee (${esc(cur())})</span><input name="fee" type="number" min="0" value="${esc(sh.fee || '')}"></label>
+        <label><span>Monthly Fee (${esc(cur())})</span><input name="fee" type="number" min="0" step="any" inputmode="decimal" value="${esc(sh.fee || '')}"></label>
       </div>
       <p id="shiftConflictHint" class="muted"></p>
     `, async (fd) => {
@@ -1758,13 +1841,13 @@ function renderShifts() {
       }
       if (shift) workspace.shifts = workspace.shifts.map((x) => (x.id === shift.id ? record : x));
       else workspace.shifts.push(record);
-      await saveWorkspace('Shift saved ✓'); renderDashboard(); return true;
+      const ok = await saveWorkspace('Shift saved ✓'); renderDashboard(); return ok;
     });
     const check = () => {
       const form = $('#modalForm');
       const candidate = { name: form.elements.name.value, start: form.elements.start.value, end: form.elements.end.value };
       const conflict = shiftConflict(candidate, shift ? shift.id : null);
-      $('#shiftConflictHint').textContent = conflict ? '⚠ ' + conflict : '✓ No time conflict with other shifts.';
+      $('#shiftConflictHint').textContent = conflict ? '⚠ ' + conflict : '✓ Shift save ho jayega. Ek seat par ek time par ek hi student baithega — ye student add karte time check hota hai.';
     };
     ['name', 'start', 'end'].forEach((n) => $('#modalForm').elements[n].addEventListener('input', check));
     check();
@@ -1854,7 +1937,7 @@ function openCollectFeeModal(s, presetType) {
         <option value="late-fee" ${presetType === 'late-fee' ? 'selected' : ''}>Late Fee</option>
         <option value="admission" ${presetType === 'admission' ? 'selected' : ''}>Admission Fee</option>
       </select></label>
-      <label><span>Amount (${esc(cur())})</span><input name="amount" type="number" min="1" required value="${due || ''}"></label>
+      <label><span>Amount (${esc(cur())})</span><input name="amount" type="number" min="1" step="any" inputmode="decimal" required value="${due || ''}"></label>
       <label><span>Method</span><select name="method">
         <option>Cash</option><option>UPI</option><option>Bank Transfer</option><option>Card</option><option>Razorpay (online)</option>
       </select></label>
@@ -1872,15 +1955,15 @@ function openCollectFeeModal(s, presetType) {
     else if (type === 'fee' || type === 'advance') student.paidAmount = num(student.paidAmount) + amount;
     if (fd.get('nextDueDate')) student.dueDate = fd.get('nextDueDate');
     const receiptNo = 'RCP-' + String(workspace.payments.length + 1).padStart(4, '0');
-    workspace.payments.push({
+    if (!workspace.payments.some((x) => x.receiptNo === receiptNo)) workspace.payments.push({
       id: uid('pay'), studentId: student.studentId, studentName: student.name, amount,
       method: fd.get('method'), date: fd.get('date') || today(), receiptNo, type,
       status: 'completed', note: fd.get('note') || '',
     });
     addHistory(student, `Payment ${money(amount)} (${type}, ${fd.get('method')}) · ${receiptNo}`);
-    await saveWorkspace(`Payment recorded ✓ Receipt ${receiptNo}`);
+    const ok = await saveWorkspace(`Payment recorded ✓ Receipt ${receiptNo}`);
     renderDashboard();
-    return true;
+    return ok;
   }, 'Record Payment');
 }
 function renderFees() {
@@ -2317,7 +2400,7 @@ function renderFinance() {
       <label><span>Title</span><input name="title" required value="${esc(e.title)}" placeholder="${isIncome ? 'e.g. Admission fees' : 'e.g. Monthly rent'}"></label>
       <div class="grid2">
         <label><span>Category</span><input name="category" list="catList" required value="${esc(e.category)}"></label>
-        <label><span>Amount (${esc(cur())})</span><input name="amount" type="number" min="0" required value="${esc(e.amount)}"></label>
+        <label><span>Amount (${esc(cur())})</span><input name="amount" type="number" min="0" step="any" inputmode="decimal" required value="${esc(e.amount)}"></label>
         <label><span>Date</span><input name="date" type="date" value="${esc(e.date || today())}"></label>
         <label><span>Note</span><input name="note" value="${esc(e.note || '')}"></label>
       </div>
@@ -2330,8 +2413,8 @@ function renderFinance() {
         const idx = list.findIndex((x) => x.id === entry.id);
         if (idx >= 0) list[idx] = record;
       } else list.push(record);
-      await saveWorkspace((isIncome ? 'Income' : 'Expense') + ' saved ✓');
-      renderDashboard(); return true;
+      const ok = await saveWorkspace((isIncome ? 'Income' : 'Expense') + ' saved ✓');
+      renderDashboard(); return ok;
     });
   };
   $('#addIncomeBtn').addEventListener('click', () => entryModal('income', null));
@@ -2401,10 +2484,10 @@ function renderCalculator() {
     <div class="card">
       <p class="muted">Student beech month mein join/leave kare to sirf billable dinon ki fees — holidays excluded, rounding configurable.</p>
       <div class="grid3">
-        <label><span>Monthly Fee (${esc(cur())})</span><input id="calcFee" type="number" min="0" value="1000"></label>
+        <label><span>Monthly Fee (${esc(cur())})</span><input id="calcFee" type="number" min="0" step="any" inputmode="decimal" value="1000"></label>
         <label><span>From Date</span><input id="calcFrom" type="date" value="${monthStart}"></label>
         <label><span>To Date</span><input id="calcTo" type="date" value="${today()}"></label>
-        <label><span>Billing Days in Month (0 = calendar)</span><input id="calcBillingDays" type="number" min="0" max="31" value="${num(pr.billingDays) || 0}"></label>
+        <label><span>Billing Days in Month (0 = calendar)</span><input id="calcBillingDays" type="number" min="0" step="any" inputmode="decimal" max="31" value="${num(pr.billingDays) || 0}"></label>
         <label><span>Rounding</span><select id="calcRounding">
           <option value="nearest" ${pr.rounding === 'nearest' ? 'selected' : ''}>Nearest rupee</option>
           <option value="up" ${pr.rounding === 'up' ? 'selected' : ''}>Round up</option>
@@ -2541,7 +2624,13 @@ function renderBroadcast() {
     workspace.whatsapp.templates.splice(Number(b.dataset.deleteTemplate), 1);
     await saveWorkspace('Saved message deleted ✓'); renderBroadcast();
   }));
-  $('#bcSend').addEventListener('click', async () => {
+  $('#bcSend').addEventListener('click', async (e) => {
+    const bcBtn = e.currentTarget;
+    if (bcBtn.disabled) return;
+    bcBtn.disabled = true;
+    try { await bcSendInner(); } finally { bcBtn.disabled = false; }
+  });
+  const bcSendInner = async () => {
     const message = $('#bcMessage').value.trim();
     const audience = $('#bcAudience').value;
     const type = $('#bcType').value;
@@ -2564,7 +2653,9 @@ function renderBroadcast() {
       ? `<h4>WhatsApp Buttons (${waTargets.length}) — ek-ek student ka button dabao, message ready milega, Send dabao</h4>` + waTargets.map((s) =>
         `<p>${waAnchor(s.phone, message, `💬 WhatsApp: ${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : ''}`)}</p>`).join('')
       : '<p class="muted">Is audience mein WhatsApp consent wala koi student nahi hai. In-app broadcast still saved.</p>';
-  });
+    const linksEl = $('#bcLinks');
+    if (linksEl) linksEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 }
 
 /* ---------- chat / complaints (owner) ---------- */
@@ -2650,8 +2741,8 @@ function renderChat() {
       };
       workspace.conversations.push(conv);
       selectedConversationId = conv.id;
-      await saveWorkspace('Message saved — student will see it in their portal ✓');
-      renderDashboard(); return true;
+      const ok = await saveWorkspace('Message saved — student will see it in their portal ✓');
+      renderDashboard(); return ok;
     }, 'Send');
   });
   if (!selected) return;
@@ -2863,7 +2954,7 @@ function renderSettings() {
           <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#1d4ed8')}"></label>
           <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#06b6d4')}"></label>
           <label><span>Total Seats (syncs seat map)</span>
-            <input name="totalSeats" type="number" min="1" max="1000" required value="${workspace.seatLayout.seats.length}"></label>
+            <input name="totalSeats" type="number" min="1" step="any" inputmode="decimal" max="1000" required value="${workspace.seatLayout.seats.length}"></label>
         </div>
         <label><span>Library Rules (shown to students)</span><textarea name="rules" rows="3">${esc(s.rules || '')}</textarea></label>
         <label><span>Receipt Footer Text</span><textarea name="receiptText" rows="2">${esc(s.receiptText || '')}</textarea></label>
@@ -3250,7 +3341,7 @@ function adminFeeCell(l) {
     : '<div class="muted">Not notified yet</div>';
   return `${status}${last}
     <div class="actions mt-sm">
-      <input class="admin-fee-input" type="number" min="0" step="1" value="${esc(l.monthlyFee || '')}"
+      <input class="admin-fee-input" type="number" min="0" step="any" inputmode="decimal" step="1" value="${esc(l.monthlyFee || '')}"
         placeholder="₹/month" aria-label="Monthly fee for ${esc(l.libraryName)}" data-fee-input="${esc(l.id)}">
       <button type="button" class="small-btn" data-set-fee="${esc(l.id)}">Set Fee</button>
       ${l.feePaid
@@ -3336,10 +3427,10 @@ function renderAdminPlans() {
       <form id="planForm">
         <div class="grid3">
           <label><span>Plan Name</span><input name="name" required placeholder="e.g. Pro"></label>
-          <label><span>Price (₹/month)</span><input name="price" type="number" min="0" required></label>
-          <label><span>Max Students</span><input name="maxStudents" type="number" min="0" placeholder="0 = unlimited"></label>
-          <label><span>Max Seats</span><input name="maxSeats" type="number" min="0" placeholder="0 = unlimited"></label>
-          <label><span>Duration (days)</span><input name="durationDays" type="number" min="1" value="30"></label>
+          <label><span>Price (₹/month)</span><input name="price" type="number" min="0" step="any" inputmode="decimal" required></label>
+          <label><span>Max Students</span><input name="maxStudents" type="number" min="0" step="any" inputmode="decimal" placeholder="0 = unlimited"></label>
+          <label><span>Max Seats</span><input name="maxSeats" type="number" min="0" step="any" inputmode="decimal" placeholder="0 = unlimited"></label>
+          <label><span>Duration (days)</span><input name="durationDays" type="number" min="1" step="any" inputmode="decimal" value="30"></label>
         </div>
         <label><span>Features (one per line)</span><textarea name="features" rows="3" placeholder="Seat map&#10;WhatsApp reminders"></textarea></label>
         <button class="primary" type="submit">Save Plan</button>
@@ -3460,8 +3551,8 @@ function renderAdminPlatform() {
           <label><span>Logo URL (same-site/data URL under CSP)</span><input name="logoUrl" type="url" value="${esc(s.logoUrl || '')}"></label>
           <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#1d4ed8')}"></label>
           <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#06b6d4')}"></label>
-          <label><span>Default Monthly Fee (₹)</span><input name="defaultMonthlyFee" type="number" min="0" value="${esc(s.defaultMonthlyFee ?? '')}"></label>
-          <label><span>Trial Days</span><input name="trialDays" type="number" min="0" value="${esc(s.trialDays ?? '')}"></label>
+          <label><span>Default Monthly Fee (₹)</span><input name="defaultMonthlyFee" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.defaultMonthlyFee ?? '')}"></label>
+          <label><span>Trial Days</span><input name="trialDays" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.trialDays ?? '')}"></label>
         </div>
         <label><span>Welcome / Announcement Banner</span><textarea name="banner" rows="2">${esc(s.banner || s.announcement || '')}</textarea></label>
         <label class="check"><input name="signupsOpen" type="checkbox" ${s.signupsOpen === false ? '' : 'checked'}>
@@ -3543,7 +3634,7 @@ function renderAdminSecurity() {
     try {
       const data = await api('/api/admin/mfa/setup', { method: 'POST', body: {} });
       const secret = data.secret || data.totpSecret || '';
-      const otpauth = data.otpauthUrl || data.otpauth || data.uri || '';
+      const otpauth = data.otpauthUri || data.otpauthUrl || data.otpauth || data.uri || '';
       $('#mfaSetupArea').innerHTML = `<div class="notif-item">
         <p><strong>Add this secret to your authenticator app</strong> (Google Authenticator / Authy), then enter the 6-digit code below to verify.</p>
         ${secret ? `<p>Secret: <code>${esc(secret)}</code></p>` : ''}
@@ -3603,6 +3694,7 @@ function renderAdminSecurity() {
 (async function boot() {
   applyTheme();
   applyLang();
+  if (resetTokenParam) { showView('auth'); showAuthForm('resetConfirmForm'); return; }
   try {
     const data = await api('/api/auth/me');
     account = data.account;

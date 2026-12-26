@@ -61,6 +61,9 @@ function bool(v, fallback = false) {
   return fallback;
 }
 function arr(v, max) { return Array.isArray(v) ? v.slice(0, max) : []; }
+// Append-only records: when over the cap keep the NEWEST, never silently
+// drop the record the user just saved.
+function arrLast(v, max) { return Array.isArray(v) ? v.slice(-max) : []; }
 function obj(v) { return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }
 function isDate(v) { return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v); }
 function dateOrEmpty(v) { return isDate(v) ? v : ''; }
@@ -298,14 +301,15 @@ function sanitiseIntegrationSettings(input) {
 
 /* ---------------- records ---------------- */
 function sanitiseHistory(input) {
-  return arr(input, 200).map((item) => {
+  return arrLast(input, 200).map((item) => {
     const h = obj(item);
     return {
       id: str(h.id, 64) || randId('hist'),
       type: str(h.type, 60) || 'note',
-      note: str(h.note || h.message, 1000),
+      note: str(h.note || h.message || h.text, 1000),
+      text: str(h.text || h.note || h.message, 1000),
       amount: h.amount === undefined ? null : money(h.amount),
-      date: dateOrEmpty(h.date),
+      date: dateOrEmpty(typeof h.date === 'string' ? h.date.slice(0, 10) : h.date),
       createdAt: isoOr(h.createdAt),
     };
   }).filter((h) => h.note || h.type !== 'note');
@@ -386,7 +390,7 @@ function sanitiseStudent(raw, ctx) {
 }
 
 function sanitisePayments(input) {
-  return arr(input, 10000).map((item) => {
+  return arrLast(input, 10000).map((item) => {
     const p = obj(item);
     const type = PAYMENT_TYPES.includes(p.type) ? p.type : 'fee';
     return {
@@ -407,7 +411,7 @@ function sanitisePayments(input) {
 }
 
 function sanitiseExpenses(input) {
-  return arr(input, 5000).map((item) => {
+  return arrLast(input, 5000).map((item) => {
     const e = obj(item);
     return {
       id: str(e.id, 64) || randId('exp'),
@@ -423,7 +427,7 @@ function sanitiseExpenses(input) {
 }
 
 function sanitiseIncomeEntries(input) {
-  return arr(input, 5000).map((item) => {
+  return arrLast(input, 5000).map((item) => {
     const e = obj(item);
     return {
       id: str(e.id, 64) || randId('inc'),
@@ -439,14 +443,14 @@ function sanitiseIncomeEntries(input) {
 }
 
 function sanitiseBroadcasts(input) {
-  const audiences = ['all', 'active', 'inactive', 'due', 'paid', 'custom'];
-  return arr(input, 1000).map((item) => {
+  const audiences = ['all', 'active', 'inactive', 'due', 'paid', 'custom', 'boy', 'girl'];
+  return arrLast(input, 1000).map((item) => {
     const b = obj(item);
     return {
       id: str(b.id, 64) || randId('bc'),
       title: str(b.title, 160),
       message: str(b.message, 2000),
-      audience: audiences.includes(b.audience) ? b.audience : 'all',
+      audience: audiences.includes(b.audience) || /^shift:.{1,60}$/.test(String(b.audience || '')) ? String(b.audience).slice(0, 70) : 'all',
       type: str(b.type, 60) || 'announcement',
       recipientIds: arr(b.recipientIds, 5000).map((x) => str(x, 32).toUpperCase()).filter(Boolean),
       status: ['draft', 'sent', 'scheduled'].includes(b.status) ? b.status : 'sent',
@@ -466,16 +470,16 @@ function sanitiseBroadcasts(input) {
 }
 
 function sanitiseConversations(input) {
-  return arr(input, 2000).map((item) => {
+  return arrLast(input, 2000).map((item) => {
     const c = obj(item);
-    const messages = arr(c.messages, 500).map((m) => {
+    const messages = arrLast(c.messages, 500).map((m) => {
       const msg = obj(m);
       return {
         id: str(msg.id, 64) || randId('msg'),
         sender: ['student', 'owner', 'admin'].includes(msg.sender) ? msg.sender : 'student',
         body: str(msg.body || msg.message, 4000),
         createdAt: isoOr(msg.createdAt) || new Date().toISOString(),
-        readAt: isoOr(msg.readAt) || null,
+        readAt: isoOr(msg.readAt) || (msg.read ? new Date().toISOString() : null),
       };
     }).filter((m) => m.body);
     const createdAt = isoOr(c.createdAt) || (messages[0] && messages[0].createdAt) || new Date().toISOString();
@@ -494,7 +498,7 @@ function sanitiseConversations(input) {
 }
 
 function sanitiseNotifications(input) {
-  return arr(input, 1000).map((item) => {
+  return arrLast(input, 1000).map((item) => {
     const n = obj(item);
     return {
       id: str(n.id, 64) || randId('ntf'),
@@ -503,13 +507,13 @@ function sanitiseNotifications(input) {
       message: str(n.message, 2000),
       studentId: str(n.studentId, 32).toUpperCase() || null,
       createdAt: isoOr(n.createdAt) || new Date().toISOString(),
-      readAt: isoOr(n.readAt) || null,
+      readAt: isoOr(n.readAt) || (n.read ? new Date().toISOString() : null),
     };
   }).filter((n) => n.message || n.title);
 }
 
 function sanitiseAuditLog(input) {
-  return arr(input, 1000).map((item) => {
+  return arrLast(input, 1000).map((item) => {
     const a = obj(item);
     return {
       id: str(a.id, 64) || randId('aud'),

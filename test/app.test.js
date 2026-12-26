@@ -1284,3 +1284,104 @@ test('simple whatsapp reminders API: date/time list, cancel, tenant isolation, n
     ctx.server.close();
   }
 });
+
+/* ---------------- Phone QA: save/persistence regressions ---------------- */
+test('stale owner tab PUT never erases student chat or notifications', async () => {
+  const ctx = await makeWaServer({ ADMIN_SETUP_CODE: 'test-setup-code-123456' });
+  try {
+    const a = await ctx.owner('9000000201', [
+      { name: 'Chat Student', gender: 'girl', phone: '9844444444', fee: 1000, paidAmount: 0, whatsappConsent: true },
+    ]);
+    // Owner tab loads workspace (stale snapshot).
+    const stale = (await ctx.req('/api/workspace', { cookie: a.cookie })).data;
+    // Student signs in and sends a message after the owner tab loaded.
+    const libs = (await ctx.req('/api/libraries')).data.libraries;
+    const stuLogin = await ctx.req('/api/student/signin', {
+      method: 'POST',
+      body: { libraryId: libs[0].id, studentId: 'STU-001', mobile: '9844444444' },
+    });
+    assert.equal(stuLogin.status, 200);
+    const sent = await ctx.req('/api/student/messages', {
+      method: 'POST', cookie: stuLogin.cookie,
+      body: { message: 'Seat change chahiye', subject: 'Seat', category: 'seat' },
+    });
+    assert.equal(sent.status, 201);
+    // Stale owner tab saves an unrelated change (attendance).
+    stale.workspace.attendance.push({ date: '2026-01-05', studentId: 'STU-001', status: 'present' });
+    const put = await ctx.req('/api/workspace', {
+      method: 'PUT', cookie: a.cookie,
+      body: { workspace: stale.workspace, version: stale.version },
+    });
+    assert.equal(put.status, 200);
+    const conv = put.data.workspace.conversations.find((c) => c.studentId === 'STU-001');
+    assert.ok(conv, 'student conversation preserved');
+    assert.ok(conv.messages.some((m) => m.body === 'Seat change chahiye'), 'student message preserved');
+    assert.equal(put.data.workspace.attendance.length, 1, 'owner change also saved');
+  } finally { ctx.server.close(); }
+});
+
+test('chat/notification read state persists (read flag -> readAt)', () => {
+  const ws = sanitiseWorkspace({
+    conversations: [{
+      id: 'conv-1', studentId: 'STU-001', studentName: 'A', subject: 'Hi', status: 'open',
+      messages: [{ id: 'm1', sender: 'student', body: 'hello', createdAt: '2026-01-01T00:00:00.000Z', read: true }],
+    }],
+    notifications: [{ id: 'n1', title: 'T', message: 'M', read: true, createdAt: '2026-01-01T00:00:00.000Z' }],
+    broadcasts: [
+      { id: 'b1', message: 'boys only', audience: 'boy' },
+      { id: 'b2', message: 'girls only', audience: 'girl' },
+      { id: 'b3', message: 'morning only', audience: 'shift:Morning' },
+    ],
+  }, {}, { validateConflicts: false });
+  assert.ok(ws.conversations[0].messages[0].readAt, 'message readAt set from read flag');
+  assert.ok(ws.notifications[0].readAt, 'notification readAt set from read flag');
+  assert.deepEqual(ws.broadcasts.map((b) => b.audience), ['boy', 'girl', 'shift:Morning']);
+});
+
+test('student history text/date saves; plan price and platform settings save', async () => {
+  const ws = sanitiseWorkspace({
+    students: [{
+      name: 'Hist', gender: 'boy', phone: '9855555555', fee: 500,
+      history: [{ date: '2026-01-02T10:00:00.000Z', text: 'Student added' }],
+    }],
+  }, {}, { validateConflicts: false });
+  assert.equal(ws.students[0].history.length, 1);
+  assert.equal(ws.students[0].history[0].text, 'Student added');
+  assert.equal(ws.students[0].history[0].date, '2026-01-02');
+
+  const ctx = await makeWaServer({ ADMIN_SETUP_CODE: 'test-setup-code-123456' });
+  try {
+    await ctx.req('/api/admin/setup', {
+      method: 'POST',
+      body: { setupCode: 'test-setup-code-123456', password: 'adminpass1', confirmPassword: 'adminpass1' },
+    });
+    const admin = await ctx.req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass1' } });
+    const plan = await ctx.req('/api/admin/plans', {
+      method: 'POST', cookie: admin.cookie,
+      body: { name: 'Pro', price: 499, durationDays: 30, maxSeats: 100, maxStudents: 200, features: ['Seats'] },
+    });
+    assert.ok([200, 201].includes(plan.status));
+    const plans = await ctx.req('/api/admin/plans', { cookie: admin.cookie });
+    const pro = (plans.data.plans || []).find((x) => x.name === 'Pro');
+    assert.ok(pro, 'plan listed');
+    assert.equal(pro.monthlyFee, 499);
+    assert.equal(pro.price, 499);
+    assert.equal(pro.durationDays, 30);
+
+    const saved = await ctx.req('/api/admin/settings', {
+      method: 'PUT', cookie: admin.cookie,
+      body: {
+        platformName: 'Meri Library', supportEmail: 'help@example.com', supportPhone: '9876543210',
+        defaultMonthlyFee: 299, trialDays: 14, banner: 'Welcome', signupsOpen: true, maintenanceMode: false,
+      },
+    });
+    assert.equal(saved.status, 200);
+    const read = await ctx.req('/api/admin/settings', { cookie: admin.cookie });
+    const s = read.data.settings || read.data;
+    assert.equal(s.platformName, 'Meri Library');
+    assert.equal(s.supportEmail, 'help@example.com');
+    assert.equal(s.defaultMonthlyFee, 299);
+    assert.equal(s.trialDays, 14);
+    assert.equal(s.banner, 'Welcome');
+  } finally { ctx.server.close(); }
+});

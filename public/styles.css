@@ -463,3 +463,82 @@ html[data-theme="dark"] .seat.available .seat-assign-btn{background:#052e16;colo
   .seat .no{font-size:.98rem}
   .seat-move button{padding:.08rem .32rem}
 }
+
+/* ===== Phone-first QA pass: easy on 360-430px, big tap targets ===== */
+input,select,textarea{font-size:16px} /* stops iOS Safari auto-zoom on focus */
+.small-btn,.danger-btn,.approve-btn{min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:.3rem}
+.ghost{min-height:40px}
+.tab{min-height:48px}
+.chip{min-height:42px}
+.lang-btn{min-height:38px;padding:.45rem .95rem}
+.link-btn{min-height:40px;padding:.5rem .4rem}
+label.check{min-height:44px}
+label.check input{width:22px;height:22px;flex:none}
+.seat-move button{min-width:36px;min-height:36px}
+.modal-actions{position:sticky;bottom:-1.3rem;background:var(--surface);padding:.9rem 0 .2rem;margin-top:1.1rem;border-top:1px solid var(--line);z-index:2}
+.modal-actions .primary{flex:1;min-height:52px;font-size:1.02rem}
+.modal-actions .ghost{min-height:52px;padding:.8rem 1.2rem}
+.save-status-btn{cursor:pointer;text-decoration:underline}
+@media (max-width:860px){
+  .topbar{padding:.6rem .8rem;gap:.5rem}
+  .topbar-right{gap:.45rem}
+  .topbar .ghost{padding:.5rem .65rem}
+  #saveStatus{order:5;flex-basis:100%;font-size:.85rem;font-weight:700}
+  .page{padding:.8rem .7rem}
+  .card{padding:1rem .9rem;border-radius:1rem}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
+  .kpi{padding:.85rem .8rem}
+  .action-grid{grid-template-columns:1fr 1fr;gap:.65rem}
+  .action-tile{padding:.9rem .8rem}
+  .toolbar{gap:.5rem}
+  .toolbar input,.toolbar select{flex:1 1 100%}
+  .toolbar .small-btn,.toolbar .primary{flex:1 1 auto}
+  .grid2,.grid3{grid-template-columns:1fr}
+  .modal-backdrop{padding:0;align-items:flex-end}
+  .modal{max-width:100%;max-height:94dvh;border-radius:1.2rem 1.2rem 0 0;padding:1.1rem 1rem calc(1rem + env(safe-area-inset-bottom))}
+  .modal-actions{bottom:calc(-1rem - env(safe-area-inset-bottom))}
+  .auth-wrap{padding:.8rem;align-items:flex-start}
+  .auth-card{padding:1.1rem 1rem 1.4rem;border-radius:1.2rem}
+  .brand h1{font-size:1.45rem}
+  .tabs{gap:.25rem;padding:.25rem}
+  .tab{font-size:.82rem;padding:.55rem .15rem}
+  .auth-form .primary{min-height:54px;font-size:1.03rem}
+  #adminView .page,#studentView .page{padding-bottom:2rem}
+  .wa-queue-item{flex-direction:column}
+  .wa-queue-side{align-items:stretch;width:100%}
+  .wa-queue-side .small-btn,.wa-queue-side .danger-btn{width:100%}
+  .student-quick .small-btn{min-height:46px}
+  .seat-assign-btn{min-height:40px;padding:.5rem .6rem;width:100%}
+  .table-wrap{margin:0 -.9rem;padding:0 .9rem;scrollbar-width:thin}
+  .bubble{max-width:92%}
+  .setup-list li{align-items:flex-start}
+  .setup-list .small-btn{margin-left:0;width:100%}
+  h2{font-size:1.25rem}
+}
+@media (max-width:420px){
+  .action-grid{grid-template-columns:1fr 1fr}
+  .kpi .value{font-size:1.12rem}
+  .student-summary,.seat-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .summary-tile strong{font-size:1.05rem}
+  .auth-features span{font-size:.74rem;padding:.24rem .55rem}
+  .legend-line .badge{font-size:.72rem}
+}
+
+/* Phone QA round 2: actions always reachable, 44px taps */
+.small-btn,.danger-btn,.approve-btn,.ghost,.chip{min-height:44px}
+.lang-btn{min-height:44px}
+.seat-move button{min-width:44px;min-height:44px}
+.icon-btn{min-width:44px;min-height:44px}
+.auth-wrap{min-height:100dvh}
+.app-shell{min-height:100dvh}
+.sidebar{height:100dvh}
+@media (max-width:860px){
+  .toolbar select,.toolbar input[type="date"],.toolbar input[type="month"]{flex:1 1 45%}
+  .toolbar input[type="search"],.toolbar input:not([type]){flex:1 1 100%}
+  /* Keep the action column visible while the table scrolls sideways */
+  .table-wrap table th:last-child,.table-wrap table td:last-child{
+    position:sticky;right:0;background:var(--surface);
+    box-shadow:-8px 0 12px -8px rgba(15,23,42,.35);z-index:1}
+  .table-wrap{scrollbar-width:auto}
+  .topbar strong{overflow-wrap:anywhere}
+}
