@@ -1401,6 +1401,8 @@ test('frontend: clean seat tiles, no arrows, wa.me links normalised + khola trac
   assert.match(src, /'Band Hai'/);
   assert.match(src, /'Khaali'/);
   assert.match(src, /seat-tile-name">\$\{esc\(tileName\)\}/);
+  assert.match(src, /seat-outside-label/, 'seat number + name label below/outside the seat box');
+  assert.match(src, /const outsideLabel = `Seat \$\{seat\.label\} • \$\{tileName\}`/);
   assert.match(src, /seat-detail-sheet/, 'whole-tile tap opens seat detail sheet');
   // WhatsApp: wa.me only for a valid Indian mobile, big green buttons,
   // tappable fix actions instead of dead muted text, khola timestamp saved.

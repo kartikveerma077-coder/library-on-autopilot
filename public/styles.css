@@ -931,6 +931,9 @@ tbody tr:hover{background:rgba(6,182,212,.06)}
 .seat .seat-tile-no{display:grid!important;justify-items:center;gap:.02rem;font-size:1.65rem;font-weight:950;line-height:1.02;max-width:100%;overflow-wrap:anywhere}
 .seat .seat-tile-no small{font-size:.62rem;font-weight:900;letter-spacing:.14em;text-transform:uppercase;opacity:.82}
 .seat .seat-tile-name{display:-webkit-box!important;max-width:100%;min-height:2.15em;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;text-align:center;background:rgba(255,255,255,.34);border-radius:.8rem;padding:.18rem .45rem;font-size:.78rem;font-weight:850;line-height:1.15}
+.seat-wrap{display:grid;gap:.35rem;min-width:0}
+.seat-wrap .seat{width:100%}
+.seat-outside-label{max-width:100%;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere;text-align:center;font-size:.78rem;font-weight:900;line-height:1.2;color:var(--ink,var(--text));background:var(--glass,var(--surface));border:1px solid var(--line);border-radius:.75rem;padding:.35rem .4rem}
 .seat-detail-student,.seat-detail-empty{border-radius:1.1rem}
 .seat-detail-kv{display:grid;grid-template-columns:1fr 1fr;gap:.55rem}
 .seat-detail-actions{display:flex;flex-wrap:wrap;gap:.55rem}

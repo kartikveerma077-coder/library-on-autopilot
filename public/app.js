@@ -1326,11 +1326,15 @@ function renderSeats() {
       : st.key === 'unavailable' ? 'Band Hai'
       : 'Khaali';
     const tip = `Seat ${seat.label} · ${st.label}${s ? ' · ' + s.name + ' (' + s.studentId + ', ' + s.shift + ')' : ''} — tap for details`;
-    return `<div class="seat seat-tile ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}"
-        role="button" tabindex="0" aria-label="${esc(tip)}">
-      <span class="seat-tile-icon" aria-hidden="true">${st.icon}</span>
-      <span class="seat-tile-no"><small>Seat</small>${esc(seat.label)}</span>
-      <span class="seat-tile-name">${esc(tileName)}</span>
+    const outsideLabel = `Seat ${seat.label} • ${tileName}`;
+    return `<div class="seat-wrap">
+      <div class="seat seat-tile ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}"
+          role="button" tabindex="0" aria-label="${esc(tip)}">
+        <span class="seat-tile-icon" aria-hidden="true">${st.icon}</span>
+        <span class="seat-tile-no"><small>Seat</small>${esc(seat.label)}</span>
+        <span class="seat-tile-name">${esc(tileName)}</span>
+      </div>
+      <div class="seat-outside-label" aria-hidden="true">${esc(outsideLabel)}</div>
     </div>`;
   };
   const occupiedCount = (statusCounts.boy || 0) + (statusCounts.girl || 0) + (statusCounts.unknown || 0);
