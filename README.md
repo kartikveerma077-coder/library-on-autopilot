@@ -128,6 +128,8 @@ See `.env.example`. Summary:
 | `ADMIN_SETUP_CODE` | Production: yes, before admin setup | One-time code to create the admin password; must be 16+ characters in production |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | Optional | Official WhatsApp Business Cloud API sending; without both, API returns honest 503 and UI uses wa.me one-tap links |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | Optional | WhatsApp Business account reference |
+| `CRON_SECRET` | For automatic reminders | Protects `/api/cron/whatsapp-reminders`; Vercel Cron sends it as `Authorization: Bearer …` automatically when set |
+| `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE` | Optional | Server-wide approved Meta template fallback (per-library schedule template wins) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Optional | Razorpay order creation; without both, online payment returns honest 503 |
 | `RAZORPAY_WEBHOOK_SECRET` | Optional | Reserved for Razorpay webhook verification |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Optional | Email password-reset delivery via Resend; without both, reset returns honest 503 |
@@ -247,6 +249,85 @@ call succeeds. Without credentials the relevant API returns
   `WHATSAPP_PHONE_NUMBER_ID` (Meta app + approved templates recommended;
   free-text only works inside Meta's 24-hour window). Student consent is
   enforced; results are written to the delivery log.
+
+### Automatic WhatsApp fee reminders (real sending, cron-driven)
+
+Each library owner can enable a reminder schedule (send time, timezone —
+default `09:00 Asia/Kolkata` — days before due date, on due date, overdue
+repeat interval, max reminders per due cycle, template/message text).
+The server builds a per-library queue from real fee/due data
+(`workspace.whatsapp.queue`): only active students with fee due > 0, a
+due date, WhatsApp consent and a valid mobile are scheduled; others are
+recorded once as `skipped` (`no_consent` / `invalid_phone` /
+`no_due_date`) or excluded (paid-up / inactive). Missed reminders
+collapse into one catch-up instead of a flood, and a `reminderKey`
+dedupe means refresh/cron reruns never resend a sent reminder. An item
+is marked `sent` only after Meta confirms with a provider message id;
+failures keep the provider error and can be retried by the owner.
+
+Endpoints: `GET /api/owner/whatsapp/reminders`,
+`POST /api/owner/whatsapp/schedule`, `POST /api/owner/whatsapp/queue/refresh`,
+`POST /api/owner/whatsapp/queue/:id/retry|cancel` (owner-only, tenant
+isolated), and the scheduler endpoint `GET|POST /api/cron/whatsapp-reminders`.
+
+**Meta setup (one time, by the site owner):**
+
+1. Create a Meta app at developers.facebook.com (type: Business), add
+   the **WhatsApp** product, and connect/create a WhatsApp Business
+   Account (WABA) with a real phone number that is not already used on
+   the WhatsApp consumer app. Complete business verification if Meta
+   asks (needed to message beyond test numbers / higher limits).
+2. In the app's WhatsApp → API Setup, copy the **Phone Number ID**
+   (not the phone number) → `WHATSAPP_PHONE_NUMBER_ID`. The temporary
+   token shown there expires in 24 hours — do not use it in production.
+3. In Meta Business Settings → Users → System Users, create a system
+   user, assign the WhatsApp app/account, and generate a **permanent
+   access token** with `whatsapp_business_messaging` (and
+   `whatsapp_business_management`) → `WHATSAPP_ACCESS_TOKEN`.
+4. Create and get approval for a **utility message template** (e.g.
+   `fee_reminder`, language `en`) whose body has four variables in this
+   order: `{{1}}` student name, `{{2}}` amount due, `{{3}}` due date,
+   `{{4}}` library name. Set it per library in the reminder schedule or
+   server-wide via `WHATSAPP_TEMPLATE_NAME` / `WHATSAPP_TEMPLATE_LANGUAGE`.
+   Without a template the server sends free-text, which Meta only
+   delivers inside the 24-hour customer-service window.
+5. Only message students who gave consent — the app enforces the
+   per-student WhatsApp consent flag and skips everyone else.
+
+**Vercel setup:** in the Vercel project → Settings → Environment
+Variables (Production), add `WHATSAPP_ACCESS_TOKEN`,
+`WHATSAPP_PHONE_NUMBER_ID`, `CRON_SECRET` (long random value, e.g.
+`openssl rand -hex 32`) and optionally `WHATSAPP_TEMPLATE_NAME` /
+`WHATSAPP_TEMPLATE_LANGUAGE`, then redeploy. When `CRON_SECRET` is set,
+Vercel Cron automatically calls the cron path with
+`Authorization: Bearer <CRON_SECRET>`; the endpoint also accepts an
+`x-cron-secret` header for other schedulers. If `CRON_SECRET` is unset
+the endpoint returns `503 CRON_NOT_CONFIGURED`; a wrong secret returns
+`401`; if the WhatsApp credentials are missing it regenerates queues,
+sends nothing, marks nothing sent, and returns
+`503 INTEGRATION_NOT_CONFIGURED` with the pending count.
+
+Add the cron job to `vercel.json` **on the GitHub `real-fullstack-website`
+branch** (where `api/index.js` + `vercel.json` already live; they are not
+in this folder — the existing rewrite must route `/api/cron/whatsapp-reminders`
+through `api/index.js` like every other `/api/*` path, no new function
+file is needed):
+
+```json
+{
+  "crons": [
+    { "path": "/api/cron/whatsapp-reminders", "schedule": "30 3 * * *" }
+  ]
+}
+```
+
+Cron schedules are in UTC: `30 3 * * *` = 09:00 IST daily, matching the
+default send time. Check your Vercel plan's cron limits before choosing
+a more frequent schedule — on the Hobby plan cron jobs are limited
+(typically once per day), so a `*/15 * * * *` schedule needs a plan that
+allows it; align the cron time with the owners' send time instead.
+Each run sends at most 200 due reminders; the rest stay pending for the
+next run.
 - **Razorpay:** set `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` to create
   real orders. Checkout completion/webhook reconciliation still needs the
   Razorpay account's checkout + webhook setup (`RAZORPAY_WEBHOOK_SECRET`).
@@ -276,8 +357,12 @@ library.
 ## Known limitations
 
 - WhatsApp/Razorpay/Resend real-call paths are implemented but cannot be
-  verified live without the owner's provider credentials; only the
-  honest-503 path is covered by automated tests.
+  verified live without the owner's provider credentials. Automated
+  tests cover the honest-503 paths plus WhatsApp provider success/failure
+  with a stubbed `fetch`; a real Meta send still needs the owner's
+  WhatsApp Business credentials, an approved template, and `CRON_SECRET`
+  + the Vercel cron entry described above before automatic reminders
+  actually go out.
 - Postgres adapter parity is test-asserted against the in-memory adapter;
   smoke-test on Neon after deploy (login, workspace save, admin panel).
 - One owner account per library; staff/sub-accounts are not supported yet.

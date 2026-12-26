@@ -30,6 +30,9 @@
       </div>
       <h1>Library On Autopilot</h1>
       <p class="subtitle">Premium Study Library Management</p>
+      <p class="auth-features" aria-label="What this app does">
+        <span>🪑 Live Seat Map</span><span>💬 WhatsApp Fee Reminders</span><span>💰 Fees &amp; Finance</span><span>🎓 Student Portal</span>
+      </p>
       <p class="legend-line" aria-label="Seat colours">
         <span class="badge boy">♂ Boy · Red</span>
         <span class="badge girl">♀ Girl · Blue</span>
@@ -170,6 +173,7 @@
       <button type="button" data-section="shifts">🕐 Shifts</button>
       <button type="button" data-section="attendance">✅ Attendance</button>
       <button type="button" data-section="fees" id="feesNavBtn">💰 Fees &amp; Reminders</button>
+      <button type="button" data-section="whatsapp" id="whatsappNavBtn">💬 WhatsApp Reminder Centre</button>
       <button type="button" data-section="finance">📈 Finance</button>
       <button type="button" data-section="calculator">🧮 Pro-Rata</button>
       <button type="button" data-section="broadcast">📣 Broadcast</button>
@@ -188,6 +192,9 @@
       </div>
       <div class="topbar-right">
         <span id="saveStatus" class="muted" role="status"></span>
+        <button type="button" class="ghost quick-action" id="quickSearchBtn" aria-label="Search students">🔎 <span>Student Search</span></button>
+        <button type="button" class="ghost quick-action" id="quickAddBtn" aria-label="Add a new student">➕ <span>Add Student</span></button>
+        <button type="button" class="ghost quick-action wa-quick" id="quickWaBtn" aria-label="Open WhatsApp Reminder Centre">💬 <span>WhatsApp Reminders</span></button>
         <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
         <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
       </div>
@@ -195,6 +202,13 @@
     <div class="page notice-page"><div id="ownerNotice"></div></div>
     <section class="page" id="dashboardContent"></section>
   </div>
+  <nav id="mobileNav" class="mobile-nav" aria-label="Quick navigation">
+    <button type="button" data-mobile-section="overview"><span aria-hidden="true">🏠</span>Home</button>
+    <button type="button" data-mobile-section="seats"><span aria-hidden="true">🪑</span>Seats</button>
+    <button type="button" data-mobile-section="students"><span aria-hidden="true">🎓</span>Students</button>
+    <button type="button" data-mobile-section="fees"><span aria-hidden="true">💰</span>Fees</button>
+    <button type="button" id="mobileMoreBtn" aria-expanded="false" aria-label="More menu"><span aria-hidden="true">☰</span>More</button>
+  </nav>
 </main>
 
 <!-- Generic modal -->

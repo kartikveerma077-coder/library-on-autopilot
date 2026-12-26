@@ -40,6 +40,9 @@ let serverAnalytics = null;
 let ownerNotices = null;
 let ownerNotifications = [];
 let integrationsStatus = null;
+let whatsappState = null; // {available, configured, schedule, queue, next, stats}
+let whatsappLoading = false;
+let seatStatusFilter = '';
 let section = 'overview';
 let seatShift = 'Full-Day';
 let seatFloorFilter = '';
@@ -170,6 +173,36 @@ const legendHtml = () => {
     ${item('unavailable', '✕', 'Unavailable · Grey')}</span>`;
 };
 
+/* ---------- WhatsApp schedule/queue (defensive vs backend contract) ---------- */
+const WA_DEFAULT_TEMPLATE = 'Namaste {name}, aapki {library} ki fees ₹{amount} due hai (due date: {dueDate}). Kripya jald jama kar dein. Dhanyavaad!';
+function normalizeWaSchedule(s) {
+  const src = (s && typeof s === 'object') ? s : {};
+  const days = Array.isArray(src.daysBefore) ? src.daysBefore.map(Number).filter((d) => [7, 3, 1].includes(d)) : [3, 1];
+  return {
+    enabled: src.enabled === true,
+    sendTime: /^\d{2}:\d{2}$/.test(src.sendTime || '') ? src.sendTime : '09:00',
+    timezone: src.timezone || 'Asia/Kolkata',
+    daysBefore: days,
+    onDueDate: src.onDueDate !== false,
+    overdueRepeatDays: Math.min(30, Math.max(1, num(src.overdueRepeatDays) || 3)),
+    maxReminders: Math.min(20, Math.max(1, num(src.maxReminders) || 5)),
+    templateName: src.templateName || '',
+    templateLanguage: src.templateLanguage || 'en',
+    messageTemplate: src.messageTemplate || WA_DEFAULT_TEMPLATE,
+  };
+}
+function normalizeWaQueueItem(q) {
+  const src = (q && typeof q === 'object') ? q : {};
+  return {
+    id: src.id || '', studentId: src.studentId || '', studentName: src.studentName || src.name || '',
+    phone: src.phone || '', dueDate: src.dueDate || '', amount: num(src.amount),
+    scheduledFor: src.scheduledFor || src.scheduledAt || '',
+    status: ['scheduled', 'queued', 'sent', 'failed', 'skipped', 'cancelled'].includes(src.status) ? src.status : 'scheduled',
+    reason: src.reason || '', attempts: num(src.attempts),
+    providerMessageId: src.providerMessageId || '', error: src.error || '',
+  };
+}
+
 /* ---------- workspace normalisation (defensive vs backend contract) ---------- */
 function normalizeWorkspace(ws) {
   const w = (ws && typeof ws === 'object') ? ws : {};
@@ -255,6 +288,8 @@ function normalizeWorkspace(ws) {
   w.whatsapp = (w.whatsapp && typeof w.whatsapp === 'object') ? w.whatsapp : {};
   w.whatsapp.templates = Array.isArray(w.whatsapp.templates) ? w.whatsapp.templates : [];
   w.whatsapp.deliveryLog = Array.isArray(w.whatsapp.deliveryLog) ? w.whatsapp.deliveryLog : [];
+  w.whatsapp.schedule = normalizeWaSchedule(w.whatsapp.schedule);
+  w.whatsapp.queue = (Array.isArray(w.whatsapp.queue) ? w.whatsapp.queue : []).map(normalizeWaQueueItem);
   return w;
 }
 
@@ -294,12 +329,23 @@ const money = (v) => cur() + Math.round(num(v)).toLocaleString('en-IN');
 const dueOf = (s) => Math.max(0, num(s.fee) - num(s.paidAmount));
 const advanceOf = (s) => Math.max(0, num(s.paidAmount) - num(s.fee));
 const activeStudents = () => workspace.students.filter((s) => s.membershipStatus !== 'inactive' && s.membershipStatus !== 'deactivated');
-const waLink = (phone, text) => {
+const waPhone = (phone) => {
   let digits = String(phone || '').replace(/\D/g, '');
-  if (digits.length === 10) digits = '91' + digits;
-  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1); // 09876543210
+  if (digits.length === 10) digits = '91' + digits; // Indian mobile without country code
+  return digits;
 };
+const waLink = (phone, text) => `https://wa.me/${waPhone(phone)}?text=${encodeURIComponent(text)}`;
+/* target="_top": opens WhatsApp reliably even inside an embedded frame;
+   target="_blank" popups get blocked there. Message stays pre-filled. */
+const waAnchor = (phone, text, label, cls) =>
+  `<a class="${cls || 'small-btn wa-btn'}" target="_top" rel="noopener" href="${waLink(phone, text)}" aria-label="${esc(label.replace(/<[^>]*>/g, ''))} on WhatsApp (message ready, one tap to send)">${label}</a>`;
+const fillWaTemplate = (tpl, vals) => String(tpl || '')
+  .replaceAll('{name}', vals.name || '').replaceAll('{amount}', String(vals.amount ?? ''))
+  .replaceAll('{library}', vals.library || '').replaceAll('{dueDate}', vals.dueDate || '');
 const reminderText = (s) => {
+  const schedTpl = workspace.whatsapp.schedule && workspace.whatsapp.schedule.messageTemplate;
+  if (schedTpl) return fillWaTemplate(schedTpl, { name: s.name, amount: dueOf(s), library: workspace.settings.libraryName, dueDate: s.dueDate || '' });
   const tpl = (workspace.whatsapp.templates || []).find((t) => (t.type || t.name || '').toLowerCase().includes('fee'));
   if (tpl && tpl.body) return tpl.body.replaceAll('{name}', s.name).replaceAll('{amount}', String(dueOf(s)))
     .replaceAll('{library}', workspace.settings.libraryName).replaceAll('{dueDate}', s.dueDate || '');
@@ -343,7 +389,7 @@ function barChart(series, opts = {}) {
     const h = Math.max(2, (Math.abs(v) / max) * (H - padB - padT));
     const x = padL + i * bw + bw * 0.18;
     const y = H - padB - h;
-    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${esc(d.color || '#2563eb')}"><title>${esc(d.label)}: ${esc(opts.money ? money(v) : v)}</title></rect>
+    return `<rect class="chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${esc(d.color || '#2563eb')}"><title>${esc(d.label)}: ${esc(opts.money ? money(v) : v)}</title></rect>
       <text x="${(x + bw * 0.32).toFixed(1)}" y="${H - padB + 16}" text-anchor="middle">${esc(String(d.label).slice(0, 10))}</text>
       <text x="${(x + bw * 0.32).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle">${esc(opts.money ? money(v) : v)}</text>`;
   }).join('');
@@ -360,8 +406,8 @@ function groupedBarChart(labels, seriesA, seriesB, nameA, nameB) {
     const x = padL + i * bw;
     const ha = Math.max(2, (d.a / max) * (H - padB - padT));
     const hb = Math.max(2, (d.b / max) * (H - padB - padT));
-    return `<rect x="${(x + bw * 0.12).toFixed(1)}" y="${(H - padB - ha).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${ha.toFixed(1)}" rx="3" fill="#16a34a"><title>${esc(d.label)} ${esc(nameA)}: ${money(d.a)}</title></rect>
-      <rect x="${(x + bw * 0.52).toFixed(1)}" y="${(H - padB - hb).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${hb.toFixed(1)}" rx="3" fill="#dc2626"><title>${esc(d.label)} ${esc(nameB)}: ${money(d.b)}</title></rect>
+    return `<rect class="chart-bar" x="${(x + bw * 0.12).toFixed(1)}" y="${(H - padB - ha).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${ha.toFixed(1)}" rx="3" fill="#16a34a"><title>${esc(d.label)} ${esc(nameA)}: ${money(d.a)}</title></rect>
+      <rect class="chart-bar" x="${(x + bw * 0.52).toFixed(1)}" y="${(H - padB - hb).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${hb.toFixed(1)}" rx="3" fill="#dc2626"><title>${esc(d.label)} ${esc(nameB)}: ${money(d.b)}</title></rect>
       <text x="${(x + bw / 2).toFixed(1)}" y="${H - padB + 16}" text-anchor="middle">${esc(String(d.label).slice(0, 9))}</text>`;
   }).join('');
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(nameA)} versus ${esc(nameB)} chart">
@@ -422,7 +468,29 @@ function computeKpis() {
   };
 }
 const kpiCard = (label, value, sub) =>
-  `<div class="kpi"><div class="label">${esc(label)}</div><div class="value">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  `<div class="kpi"><div class="label">${esc(label)}</div><div class="value"><span class="count-up" data-count="${esc(String(value))}">${value}</span></div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+/* Count the first number in a KPI up to its real value (₹, /capacity etc. preserved). */
+function animateCounters(root) {
+  const els = [...(root || document).querySelectorAll('.count-up')];
+  if (!els.length) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  els.forEach((el) => {
+    const raw = el.dataset.count || el.textContent;
+    const m = String(raw).match(/-?[\d,]+(?:\.\d+)?/);
+    if (!m || reduced) { el.textContent = raw; return; }
+    const target = Number(m[0].replace(/,/g, ''));
+    if (!Number.isFinite(target) || target === 0) { el.textContent = raw; return; }
+    const prefix = raw.slice(0, m.index); const suffix = raw.slice(m.index + m[0].length);
+    const start = performance.now(); const dur = 700;
+    const tick = (now) => {
+      const p = Math.min(1, (now - start) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      el.textContent = prefix + Math.round(target * eased).toLocaleString('en-IN') + suffix;
+      if (p < 1) requestAnimationFrame(tick); else el.textContent = raw;
+    };
+    requestAnimationFrame(tick);
+  });
+}
 const tableWrap = (inner) => `<div class="table-wrap">${inner}</div>`;
 
 /* ---------- modal ---------- */
@@ -510,7 +578,7 @@ $('#forgotForm').addEventListener('submit', async (e) => {
 
 async function enterOwnerDashboard() {
   await loadWorkspace();
-  await Promise.allSettled([loadOwnerNotices(), loadIntegrations()]);
+  await Promise.allSettled([loadOwnerNotices(), loadIntegrations(), loadWhatsAppCentre()]);
   showView('dashboard');
   renderDashboard();
 }
@@ -554,7 +622,7 @@ $('#signupForm').addEventListener('submit', async (e) => {
 });
 $('#signOutBtn').addEventListener('click', async () => {
   await api('/api/auth/signout', { method: 'POST' }).catch(() => {});
-  account = null; workspace = null; ownerNotices = null; ownerNotifications = [];
+  account = null; workspace = null; ownerNotices = null; ownerNotifications = []; whatsappState = null;
   $('#ownerNotice').innerHTML = '';
   showView('auth'); showAuthForm('signinForm');
 });
@@ -817,7 +885,23 @@ async function loadStudentPortal() {
 }
 
 /* ---------- owner dashboard ---------- */
-$$('#sidenav button').forEach((b) => b.addEventListener('click', () => { section = b.dataset.section; renderDashboard(); }));
+$$('#sidenav button').forEach((b) => b.addEventListener('click', () => goSection(b.dataset.section)));
+$$('#mobileNav [data-mobile-section]').forEach((b) => b.addEventListener('click', () => goSection(b.dataset.mobileSection)));
+const mobileMoreBtn = $('#mobileMoreBtn');
+if (mobileMoreBtn) mobileMoreBtn.addEventListener('click', () => {
+  const open = document.body.classList.toggle('mobile-menu-open');
+  mobileMoreBtn.setAttribute('aria-expanded', String(open));
+});
+const quickSearchBtn = $('#quickSearchBtn');
+if (quickSearchBtn) quickSearchBtn.addEventListener('click', () => {
+  goSection('students');
+  const input = $('#studentSearch');
+  if (input) { input.focus(); input.scrollIntoView({ block: 'center' }); }
+});
+const quickWaBtn = $('#quickWaBtn');
+if (quickWaBtn) quickWaBtn.addEventListener('click', () => goSection('whatsapp'));
+const quickAddBtn = $('#quickAddBtn');
+if (quickAddBtn) quickAddBtn.addEventListener('click', () => { if (workspace) openStudentModal(null, {}); });
 function unreadChatCount() {
   if (!workspace) return 0;
   return workspace.conversations.filter((c) => c.status !== 'resolved' &&
@@ -834,16 +918,28 @@ function renderDashboard() {
   $('#feesNavBtn').textContent = reminderCount ? `💰 Fees & Reminders (${reminderCount})` : '💰 Fees & Reminders';
   const unread = unreadChatCount();
   $('#chatNavBtn').textContent = unread ? `💬 Chat / Complaints (${unread} unread)` : '💬 Chat / Complaints';
+  const waToday = waQueueTodayCount();
+  const waNav = $('#whatsappNavBtn');
+  if (waNav) waNav.textContent = waToday ? `💬 WhatsApp Reminder Centre (${waToday} today)` : '💬 WhatsApp Reminder Centre';
+  $$('#mobileNav [data-mobile-section]').forEach((b) => b.classList.toggle('active', b.dataset.mobileSection === section));
   renderOwnerNotice();
   const renderers = {
     overview: renderOverview, seats: renderSeats, students: renderStudents, shifts: renderShifts,
-    attendance: renderAttendance, fees: renderFees, finance: renderFinance, calculator: renderCalculator,
+    attendance: renderAttendance, fees: renderFees, whatsapp: renderWhatsApp, finance: renderFinance, calculator: renderCalculator,
     broadcast: renderBroadcast, chat: renderChat, insights: renderInsights,
     notifications: renderNotifications, receipts: renderReceipts, settings: renderSettings,
   };
   (renderers[section] || renderOverview)();
+  animateCounters($('#dashboardContent'));
 }
-const goSection = (name) => { section = name; renderDashboard(); };
+const goSection = (name) => {
+  section = name;
+  document.body.classList.remove('mobile-menu-open');
+  const more = $('#mobileMoreBtn');
+  if (more) more.setAttribute('aria-expanded', 'false');
+  renderDashboard();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+};
 
 function renderOverview() {
   const k = computeKpis();
@@ -860,8 +956,53 @@ function renderOverview() {
   };
   seatCounts.available = Math.max(0, k.capacity - k.occupied - seatCounts.reserved - seatCounts.unavailable);
   const c = seatColors();
+  const dueTotal = reminders.reduce((sum, s) => sum + s.dueAmount, 0);
+  const pendingChats = workspace.conversations.filter((x) => x.status !== 'resolved').length;
+  const waConfigured = whatsappConfigured();
+  const waToday = waQueueTodayCount();
+  const dueTodayCount = reminders.filter((s) => s.dueDate === today()).length;
+  const setupSteps = [
+    { done: workspace.seatLayout.seats.length > 0, label: `Seats set karo (${workspace.seatLayout.seats.length} seats ready)`, go: 'seats', btn: '🪑 Seat Map' },
+    { done: workspace.students.length > 0, label: `Students add karo (${workspace.students.length} added)`, go: 'students', btn: '🎓 Add Student' },
+    { done: workspace.shifts.length > 0, label: `Shifts check karo (${workspace.shifts.map((s) => s.name).join(', ')})`, go: 'shifts', btn: '🕐 Shifts' },
+    { done: waConfigured, label: waConfigured ? 'WhatsApp auto-reminder connected ✅' : 'WhatsApp auto-reminder setup (API connect karna baki hai)', go: 'whatsapp', btn: '💬 WhatsApp Centre' },
+  ];
+  const setupDone = setupSteps.filter((s) => s.done).length;
+  const setupPct = Math.round((setupDone / setupSteps.length) * 100);
   $('#dashboardContent').innerHTML = `
     <h2>📊 Overview — ${esc(workspace.settings.libraryName)}</h2>
+    <div class="card today-card"><h3>👋 Aaj kya karna hai?</h3>
+      <div class="action-grid">
+        <button type="button" class="action-tile ${reminders.length ? 'urgent' : ''}" data-go="fees">
+          <span class="action-icon" aria-hidden="true">💰</span>
+          <strong>${reminders.length} student${reminders.length === 1 ? '' : 's'} ki fees due</strong>
+          <span>${reminders.length ? money(dueTotal) + ' total' + (overdue.length ? ` · ${overdue.length} overdue ⚠️` : '') : 'Sab paid hai 🎉'}</span>
+          <span class="action-cta">Fees dekho →</span></button>
+        <button type="button" class="action-tile" data-go="whatsapp">
+          <span class="action-icon" aria-hidden="true">💬</span>
+          <strong>WhatsApp reminders</strong>
+          <span>${waConfigured ? `${waToday} reminder aaj scheduled` : 'Auto-send setup baki hai · one-tap reminder ready hai'}${dueTodayCount ? ` · ${dueTodayCount} ki due date aaj hai` : ''}</span>
+          <span class="action-cta">Reminder Centre →</span></button>
+        <button type="button" class="action-tile" data-go="seats">
+          <span class="action-icon" aria-hidden="true">🪑</span>
+          <strong>${seatCounts.available} seats khaali hain</strong>
+          <span>${k.occupied}/${k.capacity} seats bhari hain (${k.occupancyPct}%)</span>
+          <span class="action-cta">Seat Map →</span></button>
+        <button type="button" class="action-tile ${pendingChats ? 'urgent' : ''}" data-go="chat">
+          <span class="action-icon" aria-hidden="true">🗨️</span>
+          <strong>${pendingChats} pending chat/complaint${pendingChats === 1 ? '' : 's'}</strong>
+          <span>${unreadChatCount() ? unreadChatCount() + ' unread message' : 'Koi unread message nahi'}</span>
+          <span class="action-cta">Chat kholo →</span></button>
+      </div>
+    </div>
+    <div class="card setup-card"><h3>✅ Library Setup Checklist <span class="muted">(${setupDone}/${setupSteps.length} done)</span></h3>
+      <div class="progress" role="progressbar" aria-valuenow="${setupPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Setup progress">
+        <div id="setupProgressBar"></div></div>
+      <ul class="setup-list">${setupSteps.map((s) => `<li class="${s.done ? 'done' : ''}">
+        <span aria-hidden="true">${s.done ? '✅' : '⬜'}</span> <span>${esc(s.label)}</span>
+        ${s.done ? '' : `<button type="button" class="small-btn" data-go="${s.go}">${s.btn}</button>`}</li>`).join('')}
+      </ul>
+    </div>
     ${workspace.settings.coverUrl ? `<img class="cover-img" src="${esc(workspace.settings.coverUrl)}" alt="Library cover photo">` : ''}
     <div class="kpis">
       ${kpiCard('Active Students', k.activeStudents, `${k.boys} ♂ boys (red) · ${k.girls} ♀ girls (blue)`)}
@@ -902,12 +1043,16 @@ function renderOverview() {
         <td>${nameHtml(s)} <span class="muted">(${esc(s.studentId)})</span></td>
         <td><span class="badge ${s.overdue ? 'overdue' : 'due'}">${s.overdue ? `⚠ Overdue ${s.daysOverdue}d · ` : ''}${money(s.dueAmount)}</span></td>
         <td>${esc(s.dueDate || '—')}</td>
-        <td>${s.whatsappConsent && s.phone ? `<a class="small-btn" target="_blank" rel="noopener" href="${reminderWaLink(s)}">💬 WhatsApp Reminder</a>` : '<span class="muted">No WhatsApp consent/number</span>'}</td></tr>`).join('')}
+        <td>${s.whatsappConsent && s.phone ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Reminder') : '<span class="muted">No WhatsApp consent/number</span>'}</td></tr>`).join('')}
       </table>`)}
       <p class="hint">Reminders auto-update from fee/due-date data. WhatsApp opens a ready-to-send wa.me chat (one tap per student); automatic bulk sending needs WhatsApp Business API credentials.</p>
-    </div>` : `<div class="card"><h3>🎉 No fees due</h3><p class="muted">Sab paid hai. Add students, assign seats (boy = red ♂, girl = blue ♀), and mark attendance daily.</p></div>`}`;
+    </div>` : `<div class="card empty-state"><h3>🎉 No fees due</h3><p class="muted">Sab paid hai. Add students, assign seats (boy = red ♂, girl = blue ♀), and mark attendance daily.</p>
+        <div class="toolbar"><button type="button" class="small-btn" data-go="students">🎓 Add Student</button>
+        <button type="button" class="small-btn" data-go="attendance">✅ Attendance</button></div></div>`}`;
   const bar = $('#occupancyBar');
   if (bar) bar.style.width = k.occupancyPct + '%'; // CSSOM, not an inline style attribute (CSP)
+  const setupBar = $('#setupProgressBar');
+  if (setupBar) requestAnimationFrame(() => { setupBar.style.width = setupPct + '%'; });
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => goSection(b.dataset.go)));
 }
 
@@ -939,7 +1084,10 @@ function renderSeats() {
   const sectionsList = [...new Set([...layout.sections, ...layout.seats.map((s) => s.section).filter(Boolean)])];
   const rowsList = [...new Set([...layout.rows, ...layout.seats.map((s) => s.row).filter(Boolean)])];
   const visible = layout.seats.filter((s) =>
-    (!seatFloorFilter || s.floor === seatFloorFilter) && (!seatSectionFilter || s.section === seatSectionFilter));
+    (!seatFloorFilter || s.floor === seatFloorFilter) && (!seatSectionFilter || s.section === seatSectionFilter) &&
+    (!seatStatusFilter || seatState(s).key === seatStatusFilter));
+  const statusCounts = { '': layout.seats.length };
+  layout.seats.forEach((s) => { const k2 = seatState(s).key; statusCounts[k2] = (statusCounts[k2] || 0) + 1; });
   const groups = new Map();
   visible.forEach((seat) => {
     const key = [seat.floor, seat.section, seat.row].filter(Boolean).join(' · ') || 'All Seats';
@@ -949,8 +1097,9 @@ function renderSeats() {
   const seatCard = (seat) => {
     const st = seatState(seat);
     const s = st.occupant;
-    return `<div class="seat ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}"
-        role="button" tabindex="0" aria-label="Seat ${esc(seat.label)}, ${esc(st.label)}${s ? ', ' + esc(s.name) : ''}">
+    const tip = `Seat ${seat.label} · ${st.label}${s ? ' · ' + s.name + ' (' + s.studentId + ', ' + s.shift + ')' + (dueOf(s) > 0 ? ' · Due ' + money(dueOf(s)) : ' · Paid ✓') : ''} — tap for details`;
+    return `<div class="seat ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}" data-tip="${esc(tip)}"
+        role="button" tabindex="0" aria-label="${esc(tip)}">
       <div class="seat-icon" aria-hidden="true">${st.icon}</div>
       <div class="no">Seat ${esc(seat.label)}</div>
       <div class="sname">${s ? esc(s.name) : st.label}</div>
@@ -974,6 +1123,10 @@ function renderSeats() {
         ${sectionsList.map((f) => `<option ${f === seatSectionFilter ? 'selected' : ''}>${esc(f)}</option>`).join('')}</select></label>
       <span class="muted">${visible.length} of ${layout.seats.length} seats shown · drag seats to reorder, or use ◀ ▶</span>
     </div>
+    <div class="chip-row" role="group" aria-label="Filter seats by status">
+      ${[['', 'Sab Seats'], ['available', '✓ Khaali (Green)'], ['boy', '♂ Boy (Red)'], ['girl', '♀ Girl (Blue)'], ['reserved', '◐ Reserved'], ['unavailable', '✕ Unavailable']]
+        .map(([key, label]) => `<button type="button" class="chip ${seatStatusFilter === key ? 'active' : ''}" data-seat-filter="${key}" aria-pressed="${seatStatusFilter === key}">${label} (${statusCounts[key] || 0})</button>`).join('')}
+    </div>
     <div class="card"><h3>Layout Editor</h3>
       <div class="toolbar flush">
         <button type="button" class="small-btn" id="addSeatBtn">+ Add Seat</button>
@@ -989,8 +1142,12 @@ function renderSeats() {
     </div>
     ${visible.length ? [...groups.entries()].map(([title, seats]) =>
       `<h3 class="seat-group-title">${esc(title)}</h3><div class="seat-grid">${seats.map(seatCard).join('')}</div>`).join('')
-      : '<div class="card"><p class="muted">No seats match this filter. Add a seat or clear the floor/section filter.</p></div>'}`;
+      : `<div class="card empty-state"><h3>🪑 Is filter mein koi seat nahi</h3><p class="muted">Filter badlo ya nayi seat add karo.</p>
+        <button type="button" class="small-btn" id="clearSeatFilters">Sab seats dikhao</button></div>`}`;
 
+  $$('[data-seat-filter]').forEach((b) => b.addEventListener('click', () => { seatStatusFilter = b.dataset.seatFilter; renderSeats(); }));
+  const clearSeatBtn = $('#clearSeatFilters');
+  if (clearSeatBtn) clearSeatBtn.addEventListener('click', () => { seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = ''; renderSeats(); });
   $('#seatShiftSelect').addEventListener('change', (e) => { seatShift = e.target.value; renderSeats(); });
   $('#seatFloorSelect').addEventListener('change', (e) => { seatFloorFilter = e.target.value; renderSeats(); });
   $('#seatSectionSelect').addEventListener('change', (e) => { seatSectionFilter = e.target.value; renderSeats(); });
@@ -1240,8 +1397,11 @@ function renderStudents() {
     </div>
     <div class="card">${workspace.students.length
       ? (filtered.length ? tableWrap(`<table><tr><th>Student ID</th><th>Name</th><th>Mobile</th><th>Seat / Shift</th><th>Fee</th><th>Paid</th><th>Status</th><th>Actions</th></tr>${rows}</table>`)
-        : '<p class="muted">No students match this search/filter.</p>')
-      : '<p class="muted">No students yet. Add your first student — they will get a Student ID (e.g. STU-001) for the Student Portal.</p>'}
+        : `<div class="empty-state"><h3>🔎 Koi student nahi mila</h3><p class="muted">Search ya filter badal kar dekho.</p>
+            <button type="button" class="small-btn" id="clearStudentFilters">Search clear karo</button></div>`)
+      : `<div class="empty-state"><h3>🎓 Abhi koi student nahi hai</h3>
+          <p class="muted">Pehla student add karo — use Student ID milega (jaise STU-001) Student Portal ke liye. Boy = red seat ♂, Girl = blue seat ♀.</p>
+          <button type="button" class="primary flush" id="emptyAddStudent">➕ Pehla Student Add Karo</button></div>`}
     </div>`;
   $('#studentSearch').addEventListener('input', (e) => {
     studentSearch = e.target.value;
@@ -1253,6 +1413,10 @@ function renderStudents() {
   $('#studentStatusFilter').addEventListener('change', (e) => { studentStatusFilter = e.target.value; renderStudents(); });
   $('#studentShiftFilter').addEventListener('change', (e) => { studentShiftFilter = e.target.value; renderStudents(); });
   $('#addStudent').addEventListener('click', () => openStudentModal(null, {}));
+  const emptyAdd = $('#emptyAddStudent');
+  if (emptyAdd) emptyAdd.addEventListener('click', () => openStudentModal(null, {}));
+  const clearStu = $('#clearStudentFilters');
+  if (clearStu) clearStu.addEventListener('click', () => { studentSearch = ''; studentStatusFilter = ''; studentShiftFilter = ''; renderStudents(); });
   $('#exportStudentsCsv').addEventListener('click', () => { download('students.csv', studentsCsv(), 'text/csv'); toastOk('Students CSV downloaded ✓'); });
   $('#exportStudentsXls').addEventListener('click', () => { download('students.xls', studentsXls(), 'application/vnd.ms-excel'); toastOk('Excel (.xls) file downloaded ✓'); });
   $('#printStudentsBtn').addEventListener('click', printStudents);
@@ -1624,7 +1788,7 @@ function renderFees() {
       <td><div class="actions">
         <button type="button" class="small-btn" data-collect="${esc(s.studentId)}">💰 Collect</button>
         ${dueOf(s) > 0 && s.whatsappConsent && s.phone
-          ? `<a class="small-btn" target="_blank" rel="noopener" href="${reminderWaLink(s)}">💬 WhatsApp Reminder</a>` : ''}
+          ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Reminder') : ''}
         ${dueOf(s) > 0 ? `<button type="button" class="small-btn" data-wa-api="${esc(s.studentId)}">WhatsApp API Send</button>` : ''}
       </div></td></tr>`;
   }).join('');
@@ -1636,6 +1800,12 @@ function renderFees() {
       ${kpiCard('Advance Held', money(totalAdvance))}
       ${kpiCard('Security Deposits', money(totalDeposit))}
       ${kpiCard('Collected (records)', money(workspace.payments.filter((p) => p.type !== 'security-deposit').reduce((sum, p) => sum + p.amount, 0)))}
+    </div>
+    <div class="card wa-centre-cta"><h3>💬 WhatsApp Reminder Centre</h3>
+      <p>Auto reminder kab jayega, kis student ko jayega — sab ek jagah simple mein set karo.
+      <strong>Auto reminder tabhi jayega jab WhatsApp Business API connected hoga.</strong>
+      Tab tak har student ke liye one-tap WhatsApp button ready hai.</p>
+      <button type="button" class="primary flush" id="feesOpenWaCentre">💬 Reminder Centre Kholo</button>
     </div>
     <div class="card"><h3>Reminder Channels — honest status</h3>
       <p>💬 <strong>WhatsApp wa.me:</strong> <span class="badge paid">✓ Works now</span> one tap per student, message pre-filled.</p>
@@ -1659,8 +1829,12 @@ function renderFees() {
     </div>
     <div class="card"><h3>All Active Students — Fee Status</h3>
       ${students.length ? tableWrap(`<table><tr><th>ID</th><th>Name</th><th>Fee</th><th>Paid</th><th>Deposit</th><th>Status</th><th>Actions</th></tr>${rows}</table>`)
-        : '<p class="muted">No active students yet.</p>'}
+        : `<div class="empty-state"><h3>🎓 Abhi koi active student nahi</h3><p class="muted">Student add karte hi fees aur reminders yahan dikhne lagenge.</p>
+            <button type="button" class="small-btn" id="feesAddStudent">➕ Student Add Karo</button></div>`}
     </div>`;
+  $('#feesOpenWaCentre').addEventListener('click', () => goSection('whatsapp'));
+  const feesAdd = $('#feesAddStudent');
+  if (feesAdd) feesAdd.addEventListener('click', () => openStudentModal(null, {}));
   $$('[data-collect]').forEach((b) => b.addEventListener('click', () =>
     openCollectFeeModal(workspace.students.find((s) => s.studentId === b.dataset.collect))));
   $$('[data-wa-api]').forEach((b) => b.addEventListener('click', async () => {
@@ -1693,6 +1867,369 @@ function renderFees() {
       ${reminders.map((s) => `<tr><td>${esc(s.studentId)}</td><td>${esc(s.name)}</td><td>${esc(s.phone)}</td>
         <td>${money(s.dueAmount)}</td><td>${esc(s.dueDate || '—')}</td></tr>`).join('')}</table>`);
   });
+}
+
+/* ---------- WhatsApp Reminder Centre ---------- */
+function whatsappConfigured() {
+  if (whatsappState && whatsappState.available) return Boolean(whatsappState.configured);
+  return integrationState('whatsapp').configured;
+}
+function waQueue() {
+  if (whatsappState && Array.isArray(whatsappState.queue)) return whatsappState.queue;
+  return (workspace && workspace.whatsapp.queue) || [];
+}
+function waQueueTodayCount() {
+  const t = today();
+  return waQueue().filter((q) => ['scheduled', 'queued'].includes(q.status) &&
+    String(q.scheduledFor || '').slice(0, 10) === t).length;
+}
+async function loadWhatsAppCentre() {
+  if (whatsappLoading) return whatsappState;
+  whatsappLoading = true;
+  try {
+    const data = await api('/api/owner/whatsapp/reminders');
+    whatsappState = {
+      available: true,
+      configured: Boolean(data.configured),
+      schedule: normalizeWaSchedule(data.schedule || (workspace && workspace.whatsapp.schedule)),
+      queue: (Array.isArray(data.queue) ? data.queue : []).map(normalizeWaQueueItem),
+      next: Array.isArray(data.next) ? data.next.map(normalizeWaQueueItem) : null,
+      stats: (data.stats && typeof data.stats === 'object') ? data.stats : null,
+    };
+    if (workspace) {
+      workspace.whatsapp.schedule = whatsappState.schedule;
+      workspace.whatsapp.queue = whatsappState.queue;
+    }
+  } catch {
+    /* Endpoint not live yet (404) or offline: fall back to workspace data +
+       integrations status. Nothing is faked — UI says setup is needed. */
+    whatsappState = {
+      available: false,
+      configured: integrationState('whatsapp').configured,
+      schedule: normalizeWaSchedule(workspace && workspace.whatsapp.schedule),
+      queue: ((workspace && workspace.whatsapp.queue) || []).map(normalizeWaQueueItem),
+      next: null, stats: null,
+    };
+  } finally { whatsappLoading = false; }
+  return whatsappState;
+}
+const waStatusChip = (status) => {
+  const map = {
+    scheduled: ['pending', '🕐 Scheduled'], queued: ['pending', '⏳ Queued'],
+    sent: ['paid', '✅ Sent'], failed: ['due', '❌ Failed'],
+    skipped: ['free', '⏭️ Skipped'], cancelled: ['free', '🚫 Cancelled'],
+  };
+  const [cls, label] = map[status] || ['free', status || '—'];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+};
+const fmtWaWhen = (v) => {
+  if (!v) return '—';
+  const s = String(v).replace('T', ' ');
+  return s.length > 16 ? s.slice(0, 16) : s;
+};
+function waQueueRow(q, withActions) {
+  const student = workspace.students.find((s) => s.studentId === q.studentId);
+  const phone = q.phone || (student && student.phone) || '';
+  return `<div class="wa-queue-item">
+    <div class="wa-queue-main">
+      <strong>${esc(q.studentName || (student && student.name) || q.studentId || 'Student')}</strong>
+      ${student ? genderBadge(student) : ''}
+      <span class="muted">${esc(q.studentId)}</span>
+      <div class="muted">💰 ${money(q.amount)}${q.dueDate ? ' · Due date: ' + esc(q.dueDate) : ''} · 🕐 ${esc(fmtWaWhen(q.scheduledFor))}</div>
+      ${q.reason ? `<div class="muted">${esc(q.reason)}</div>` : ''}
+      ${q.error ? `<div class="wa-error">⚠️ ${esc(q.error)}</div>` : ''}
+      ${q.attempts ? `<div class="muted">Attempts: ${esc(q.attempts)}</div>` : ''}
+    </div>
+    <div class="wa-queue-side">${waStatusChip(q.status)}
+      ${withActions ? `<div class="actions">
+        ${q.status === 'failed' && q.id ? `<button type="button" class="small-btn" data-wa-retry="${esc(q.id)}">↻ Retry</button>` : ''}
+        ${['scheduled', 'queued'].includes(q.status) && q.id ? `<button type="button" class="danger-btn" data-wa-cancel="${esc(q.id)}">Cancel</button>` : ''}
+        ${phone && student && student.whatsappConsent ? waAnchor(phone, reminderText(student), '💬 One-tap') : ''}
+      </div>` : ''}
+    </div>
+  </div>`;
+}
+function renderWhatsApp() {
+  if (!whatsappState && !whatsappLoading) {
+    $('#dashboardContent').innerHTML = `<h2>💬 WhatsApp Reminder Centre</h2>
+      <div class="card" aria-busy="true"><div class="skeleton"></div><div class="skeleton short"></div><div class="skeleton"></div>
+      <p class="muted"><span class="spinner" aria-hidden="true"></span> Reminder settings load ho rahi hain…</p></div>`;
+    loadWhatsAppCentre().then(() => { if (section === 'whatsapp') renderWhatsApp(); });
+    return;
+  }
+  const st = whatsappState || { available: false, configured: false, schedule: normalizeWaSchedule(), queue: [] };
+  const sched = normalizeWaSchedule(st.schedule);
+  const configured = whatsappConfigured();
+  const queue = waQueue();
+  const nextList = (Array.isArray(st.next) && st.next.length ? st.next
+    : queue.filter((q) => ['scheduled', 'queued'].includes(q.status)))
+    .slice().sort((a, b) => String(a.scheduledFor).localeCompare(String(b.scheduledFor)));
+  const history = queue.filter((q) => ['sent', 'failed', 'skipped', 'cancelled'].includes(q.status))
+    .slice().sort((a, b) => String(b.scheduledFor).localeCompare(String(a.scheduledFor)));
+  const reminders = feeReminders();
+  const sample = reminders[0] || null;
+  const stats = st.stats || {};
+  const statChips = [
+    ['scheduled', '🕐 Scheduled'], ['queued', '⏳ Queued'], ['sent', '✅ Sent'],
+    ['failed', '❌ Failed'], ['today', '📅 Aaj ke reminders'], ['sentToday', '✅ Aaj bheje'],
+  ].filter(([key]) => stats[key] !== undefined)
+    .map(([key, label]) => `<span class="badge">${label}: ${esc(stats[key])}</span>`).join(' ');
+  const checklist = [
+    'WhatsApp Business number (Meta par registered)',
+    'Phone Number ID (Meta WhatsApp Manager se)',
+    'Permanent Access Token (Meta se)',
+    'Approved message template ka naam (Meta se approved)',
+  ];
+  $('#dashboardContent').innerHTML = `
+    <h2>💬 WhatsApp Reminder Centre</h2>
+    <p class="muted wa-intro">Fees due hone par student ko WhatsApp reminder apne aap jaye — bas yahan time set karo.
+    <strong>Auto reminder tabhi jayega jab WhatsApp Business API connected hoga.</strong>
+    Tab tak neeche har student ke liye <strong>one-tap WhatsApp button</strong> ready hai (message pehle se likha hua).</p>
+
+    <div class="wa-status ${configured ? 'connected' : 'setup-needed'}" role="status">
+      <div class="wa-status-icon" aria-hidden="true">${configured ? '✅' : '⚠️'}</div>
+      <div>
+        <strong>${configured ? 'Connected ✅ — Auto reminder ON ho sakta hai' : 'Setup needed ⚠️ — Auto reminder abhi nahi jayega'}</strong>
+        <p>${configured
+          ? 'WhatsApp Business API server par connected hai. Neeche schedule set karo, reminders apne aap jayenge.'
+          : 'Auto reminder tabhi jayega jab WhatsApp Business API connected hoga. Tab tak one-tap button se reminder bhejo — wo abhi kaam karta hai.'}</p>
+        ${st.available ? '' : '<p class="muted">Note: reminder server abhi jawab nahi de raha, isliye settings yahan library data mein save hongi aur queue due-list se dikhegi.</p>'}
+      </div>
+    </div>
+
+    <div class="card"><h3>🔐 Connection ke liye kya chahiye?</h3>
+      <ul class="setup-list">${checklist.map((item) => `<li class="${configured ? 'done' : ''}">
+        <span aria-hidden="true">${configured ? '✅' : '⬜'}</span> <span>${esc(item)}</span></li>`).join('')}
+      </ul>
+      <p class="muted">Ye sab <strong>admin Vercel ke Environment Variables mein add karega</strong> — secret token kabhi is website mein mat daalo.
+      Website mein sirf template ka naam aur time set hota hai, koi secret nahi.</p>
+      <div class="wa-steps" aria-label="How auto reminders work">
+        <div><span aria-hidden="true">1️⃣</span><strong>Time set karo</strong><span>Due date se pehle / due date par</span></div>
+        <div><span aria-hidden="true">2️⃣</span><strong>Queue banti hai</strong><span>Kis student ko kab jayega</span></div>
+        <div><span aria-hidden="true">3️⃣</span><strong>WhatsApp jata hai</strong><span>API connected ho to apne aap</span></div>
+      </div>
+    </div>
+
+    <form id="waScheduleForm" class="card">
+      <h3>🕐 Auto Reminder Schedule</h3>
+      <label class="wa-toggle-row">
+        <span><strong>Auto reminder ${sched.enabled ? 'ON' : 'OFF'}</strong>
+        <small>${configured ? 'ON karne par schedule ke hisaab se reminder jayega.' : 'API connect hone ke baad hi auto jayega; setting abhi save kar sakte ho.'}</small></span>
+        <span class="switch"><input type="checkbox" id="waEnabled" ${sched.enabled ? 'checked' : ''} aria-label="Auto WhatsApp reminder on or off"><span class="switch-track" aria-hidden="true"></span></span>
+      </label>
+      <div class="grid3">
+        <label><span>Roz kis time bhejein?</span>
+          <input type="time" id="waSendTime" value="${esc(sched.sendTime)}" required></label>
+        <label><span>Timezone</span>
+          <input type="text" id="waTimezone" value="${esc(sched.timezone)}" readonly aria-describedby="waTzHint">
+          <small id="waTzHint" class="muted">India time (IST)</small></label>
+        <label><span>Approved Template Name (Meta)</span>
+          <input type="text" id="waTemplateName" value="${esc(sched.templateName)}" placeholder="e.g. fee_reminder" autocomplete="off"></label>
+        <label><span>Template Language</span>
+          <select id="waTemplateLanguage">
+            ${[['en', 'English (en)'], ['en_US', 'English US (en_US)'], ['hi', 'Hindi (hi)'], ['hi_IN', 'Hindi India (hi_IN)']]
+              .map(([v, l]) => `<option value="${v}" ${sched.templateLanguage === v ? 'selected' : ''}>${l}</option>`).join('')}
+          </select></label>
+        <label><span>Overdue par kitne din baad phir bhejein?</span>
+          <input type="number" id="waOverdueRepeat" min="1" max="30" value="${esc(sched.overdueRepeatDays)}"></label>
+        <label><span>Ek student ko max kitne reminder?</span>
+          <input type="number" id="waMaxReminders" min="1" max="20" value="${esc(sched.maxReminders)}"></label>
+      </div>
+      <fieldset class="wa-fieldset"><legend>Due date se kitne din pehle reminder jaye?</legend>
+        <div class="chip-row">
+          ${[7, 3, 1].map((d) => `<label class="chip-check"><input type="checkbox" name="waDaysBefore" value="${d}" ${sched.daysBefore.includes(d) ? 'checked' : ''}> ${d} din pehle</label>`).join('')}
+          <label class="chip-check"><input type="checkbox" id="waOnDueDate" ${sched.onDueDate ? 'checked' : ''}> Due date wale din bhi</label>
+        </div>
+      </fieldset>
+      <label><span>Message (one-tap aur preview ke liye)</span>
+        <textarea id="waMessageTemplate" rows="3" maxlength="1000">${esc(sched.messageTemplate)}</textarea>
+        <small class="muted">Ye likho to apne aap bhar jayega: {name} = student ka naam, {amount} = due amount, {library} = library ka naam, {dueDate} = due date.</small></label>
+      <div class="wa-preview-wrap">
+        <div>
+          <strong>📱 Message Preview</strong>
+          <p class="muted">${sample ? `Asli due student <strong>${esc(sample.name)}</strong> ke data se preview:` : 'Abhi koi fees due nahi hai — ye sirf <strong>preview</strong> hai, asli student nahi:'}</p>
+        </div>
+        <div class="wa-phone" aria-label="WhatsApp message preview">
+          <div class="wa-phone-head">💬 WhatsApp</div>
+          <div class="wa-bubble" id="waPreview"></div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button type="submit" class="primary flush" id="waSaveBtn">💾 Schedule Save Karo</button>
+        <button type="button" class="small-btn" id="waRefreshBtn">↻ Queue Refresh Karo</button>
+        <span id="waFormMsg" role="status"></span>
+      </div>
+    </form>
+
+    <div class="card"><h3>📅 Next Reminders ${nextList.length ? `(${nextList.length})` : ''}</h3>
+      ${statChips ? `<p>${statChips}</p>` : ''}
+      ${nextList.length ? nextList.slice(0, 30).map((q) => waQueueRow(q, true)).join('')
+        : `<div class="empty-state"><h3>🕐 Abhi koi reminder scheduled nahi hai</h3>
+            <p class="muted">${configured ? 'Queue refresh karo — due students ke reminder yahan aa jayenge.' : 'API connect + schedule ON hone par reminders yahan dikhenge. Tab tak neeche one-tap button use karo.'}</p>
+            <button type="button" class="small-btn" id="waEmptyRefresh">↻ Queue Refresh Karo</button></div>`}
+    </div>
+
+    <div class="card"><h3>👆 One-Tap WhatsApp Reminder — abhi bhejo (${reminders.length} due)</h3>
+      <p class="muted">Button dabao → WhatsApp khulega, message ready milega → bas Send dabana hai.</p>
+      ${reminders.length ? reminders.slice(0, 30).map((s) => `<div class="wa-queue-item">
+          <div class="wa-queue-main"><strong>${esc(s.name)}</strong>${genderBadge(s)} <span class="muted">${esc(s.studentId)}</span>
+            <div class="muted">💰 Due ${money(s.dueAmount)}${s.dueDate ? ' · Due date: ' + esc(s.dueDate) : ''}${s.overdue ? ` · ⚠️ ${s.daysOverdue} din overdue` : ''}</div></div>
+          <div class="wa-queue-side"><div class="actions">
+            ${s.whatsappConsent && s.phone ? waAnchor(s.phone, reminderText(s), '💬 WhatsApp Bhejo') : '<span class="muted">No WhatsApp consent/number</span>'}
+            <button type="button" class="small-btn" data-wa-api-centre="${esc(s.studentId)}">🤖 API se Bhejo</button>
+          </div></div></div>`).join('')
+        : `<div class="empty-state"><h3>🎉 Kisi ki fees due nahi hai</h3><p class="muted">Sab paid hai — reminder ki zaroorat nahi.</p>
+            <button type="button" class="small-btn" data-go="fees">💰 Fees Dekho</button></div>`}
+      <p id="waApiMsg" role="status"></p>
+    </div>
+
+    <div class="card"><h3>🧾 Delivery History</h3>
+      ${history.length ? history.slice(0, 30).map((q) => waQueueRow(q, true)).join('')
+        : '<p class="muted">Abhi tak koi auto reminder bheja nahi gaya. Bheja gaya / fail hua reminder yahan dikhega.</p>'}
+      ${(workspace.whatsapp.deliveryLog || []).length ? `<h4>Recent API Attempts</h4>
+        ${[...workspace.whatsapp.deliveryLog].reverse().slice(0, 10).map((d) => `<div class="wa-queue-item">
+          <div class="wa-queue-main"><strong>${esc(d.studentName || d.studentId || 'Student')}</strong>
+          <div class="muted">${esc(fmtWaWhen(d.date || d.createdAt))} · ${esc(d.detail || d.message || '')}</div></div>
+          <div class="wa-queue-side">${waStatusChip(d.status === 'sent' ? 'sent' : d.status === 'failed' ? 'failed' : 'queued')}</div></div>`).join('')}` : ''}
+    </div>`;
+
+  const previewEl = $('#waPreview');
+  const updatePreview = () => {
+    const tpl = $('#waMessageTemplate').value;
+    previewEl.textContent = fillWaTemplate(tpl, sample
+      ? { name: sample.name, amount: sample.dueAmount, library: workspace.settings.libraryName, dueDate: sample.dueDate || '' }
+      : { name: '(Student ka naam)', amount: '(due amount)', library: workspace.settings.libraryName, dueDate: '(due date)' });
+  };
+  $('#waMessageTemplate').addEventListener('input', updatePreview);
+  updatePreview();
+  const enabledBox = $('#waEnabled');
+  enabledBox.addEventListener('change', () => {
+    toast(enabledBox.checked
+      ? (configured ? 'Auto reminder ON — Save dabana mat bhoolna 💾' : 'Setting ON ki hai, lekin auto reminder tabhi jayega jab WhatsApp Business API connected hoga ⚠️')
+      : 'Auto reminder OFF — Save dabana mat bhoolna 💾');
+  });
+  $$('[data-go]').forEach((b) => b.addEventListener('click', () => goSection(b.dataset.go)));
+
+  const setBusy = (btn, busy, label) => {
+    if (!btn) return;
+    btn.disabled = busy;
+    if (busy) { btn.dataset.oldLabel = btn.textContent; btn.innerHTML = '<span class="spinner" aria-hidden="true"></span> ' + label; }
+    else if (btn.dataset.oldLabel) btn.textContent = btn.dataset.oldLabel;
+  };
+  const refreshQueue = async (btn) => {
+    setBusy(btn, true, 'Refresh ho raha hai…');
+    try {
+      const data = await api('/api/owner/whatsapp/queue/refresh', { method: 'POST', body: {} });
+      if (data && (data.queue || data.next || data.schedule)) {
+        whatsappState = {
+          available: true, configured: Boolean(data.configured ?? configured),
+          schedule: normalizeWaSchedule(data.schedule || sched),
+          queue: (Array.isArray(data.queue) ? data.queue : queue).map(normalizeWaQueueItem),
+          next: Array.isArray(data.next) ? data.next.map(normalizeWaQueueItem) : null,
+          stats: data.stats || st.stats || null,
+        };
+        workspace.whatsapp.schedule = whatsappState.schedule;
+        workspace.whatsapp.queue = whatsappState.queue;
+      } else {
+        await loadWhatsAppCentre();
+      }
+      toastOk('Queue refresh ho gayi ✓');
+    } catch (err) {
+      whatsappState = null;
+      await loadWhatsAppCentre();
+      toastErr(whatsappState && whatsappState.available
+        ? 'Queue refresh nahi hui: ' + err.message
+        : 'Auto-reminder server abhi live nahi hai — due list neeche one-tap ke liye ready hai.');
+    } finally {
+      setBusy(btn, false);
+      if (section === 'whatsapp') renderWhatsApp();
+    }
+  };
+  $('#waRefreshBtn').addEventListener('click', (e) => refreshQueue(e.currentTarget));
+  const emptyRefresh = $('#waEmptyRefresh');
+  if (emptyRefresh) emptyRefresh.addEventListener('click', (e) => refreshQueue(e.currentTarget));
+
+  $('#waScheduleForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const schedule = normalizeWaSchedule({
+      enabled: $('#waEnabled').checked,
+      sendTime: $('#waSendTime').value || '09:00',
+      timezone: $('#waTimezone').value || 'Asia/Kolkata',
+      daysBefore: $$('input[name="waDaysBefore"]:checked').map((x) => Number(x.value)),
+      onDueDate: $('#waOnDueDate').checked,
+      overdueRepeatDays: Number($('#waOverdueRepeat').value),
+      maxReminders: Number($('#waMaxReminders').value),
+      templateName: $('#waTemplateName').value.trim(),
+      templateLanguage: $('#waTemplateLanguage').value,
+      messageTemplate: $('#waMessageTemplate').value.trim() || WA_DEFAULT_TEMPLATE,
+    });
+    const btn = $('#waSaveBtn');
+    const msg = $('#waFormMsg');
+    setBusy(btn, true, 'Save ho raha hai…');
+    try {
+      const data = await api('/api/owner/whatsapp/schedule', { method: 'POST', body: { schedule } });
+      const saved = normalizeWaSchedule((data && data.schedule) || schedule);
+      workspace.whatsapp.schedule = saved;
+      if (whatsappState) { whatsappState.schedule = saved; whatsappState.available = true; }
+      msg.textContent = 'Saved ✓';
+      toastOk(schedule.enabled && !configured
+        ? 'Schedule save ho gaya ✓ Auto reminder tabhi jayega jab WhatsApp Business API connected hoga.'
+        : 'Reminder schedule save ho gaya ✓');
+      await loadWhatsAppCentre();
+    } catch (err) {
+      if (err.status === 404 || err.status === 405 || err.status === 501) {
+        workspace.whatsapp.schedule = schedule;
+        const ok = await saveWorkspace();
+        if (whatsappState) whatsappState.schedule = schedule;
+        msg.textContent = ok ? 'Saved ✓ (library settings mein)' : '';
+        toast(ok
+          ? 'Schedule library settings mein save ho gaya ✓ Auto-send ke liye WhatsApp Business API connect hona zaroori hai.'
+          : 'Save nahi hua — dobara try karo.', ok ? 'ok' : 'error');
+      } else {
+        msg.textContent = '';
+        toastErr('Save nahi hua: ' + err.message);
+      }
+    } finally {
+      setBusy(btn, false);
+      if (section === 'whatsapp') renderWhatsApp();
+    }
+  });
+
+  const queueAction = async (btn, id, action) => {
+    setBusy(btn, true, action === 'retry' ? 'Retry…' : 'Cancel…');
+    try {
+      await api(`/api/owner/whatsapp/queue/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: {} });
+      toastOk(action === 'retry' ? 'Reminder dobara queue mein gaya ✓' : 'Reminder cancel ho gaya ✓');
+      whatsappState = null;
+      await loadWhatsAppCentre();
+    } catch (err) {
+      toastErr('Ye action abhi nahi hua: ' + err.message + ' — one-tap WhatsApp button use kar sakte ho.');
+    } finally {
+      setBusy(btn, false);
+      if (section === 'whatsapp') renderWhatsApp();
+    }
+  };
+  $$('[data-wa-retry]').forEach((b) => b.addEventListener('click', () => queueAction(b, b.dataset.waRetry, 'retry')));
+  $$('[data-wa-cancel]').forEach((b) => b.addEventListener('click', () => queueAction(b, b.dataset.waCancel, 'cancel')));
+  $$('[data-wa-api-centre]').forEach((b) => b.addEventListener('click', async () => {
+    const s = workspace.students.find((x) => x.studentId === b.dataset.waApiCentre);
+    const msgEl = $('#waApiMsg');
+    setBusy(b, true, 'Bhej raha hai…');
+    try {
+      const data = await api('/api/owner/whatsapp/reminders', {
+        method: 'POST', body: { studentId: s.studentId, message: reminderText(s) },
+      });
+      msgEl.textContent = data.message || `WhatsApp API reminder queued for ${s.name}.`;
+      toastOk(msgEl.textContent);
+      whatsappState = null;
+      await loadWhatsAppCentre();
+      if (section === 'whatsapp') renderWhatsApp();
+    } catch (err) {
+      msgEl.textContent = `Auto WhatsApp abhi nahi jayega: WhatsApp Business API connected nahi hai. One-tap wala green button use karo. (${err.message})`;
+      toastErr('WhatsApp Business API connected nahi hai — one-tap button use karo.');
+      setBusy(b, false);
+    }
+  }));
 }
 
 /* ---------- finance ---------- */
@@ -2025,7 +2562,7 @@ function renderBroadcast() {
     const waTargets = targets.filter((s) => s.whatsappConsent && s.phone);
     $('#bcLinks').innerHTML = waTargets.length
       ? `<h4>WhatsApp Links (${waTargets.length}) — tap each student to send</h4>` + waTargets.map((s) =>
-        `<p><a class="small-btn" target="_blank" rel="noopener" href="${waLink(s.phone, message)}">💬 WhatsApp: ${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : ''}</a></p>`).join('')
+        `<p>${waAnchor(s.phone, message, `💬 WhatsApp: ${esc(s.name)} (${esc(s.studentId)}) — ${genderOf(s) === 'boy' ? '♂ Boy Red' : genderOf(s) === 'girl' ? '♀ Girl Blue' : ''}`)}</p>`).join('')
       : '<p class="muted">Is audience mein WhatsApp consent wala koi student nahi hai. In-app broadcast still saved.</p>';
   });
 }
@@ -2722,8 +3259,7 @@ function adminFeeCell(l) {
         ? `<button type="button" class="small-btn" data-fee-paid="${esc(l.id)}" data-paid="false">Mark Unpaid</button>`
         : `<button type="button" class="approve-btn" data-fee-paid="${esc(l.id)}" data-paid="true">Mark Paid</button>`}
       <button type="button" class="small-btn" data-notify-owner="${esc(l.id)}">🔔 Notify Owner</button>
-      <a class="small-btn" target="_blank" rel="noopener"
-        href="${waLink(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`)}">💬 WhatsApp</a>
+      ${waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`, '💬 WhatsApp')}
     </div>`;
 }
 function renderAdminLibraries() {

@@ -3,7 +3,10 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { createApp } = require('../src/app');
 const { MemoryAdapter } = require('../src/db');
-const { computeFeeReminders, sanitiseWorkspace } = require('../src/workspace');
+const {
+  computeFeeReminders, sanitiseWorkspace, whatsappScheduleDates,
+  buildWhatsappQueue, normalizeWhatsappPhone,
+} = require('../src/workspace');
 
 let server;
 let base;
@@ -1056,4 +1059,343 @@ test('v2 admin MFA: setup, verify, signin requires code, recovery one-time, disa
   const plain = await req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass2' } });
   assert.equal(plain.status, 200);
   adminCookie = plain.cookie;
+});
+
+/* ---------------- WhatsApp automatic fee reminders ---------------- */
+function waDateOffset(days) {
+  return new Date(Date.now() + days * 24 * 3600 * 1000).toISOString().slice(0, 10);
+}
+async function makeWaServer(env) {
+  const waDb = new MemoryAdapter();
+  const waServer = createApp({ db: waDb, env: { NODE_ENV: 'test', ...env } });
+  await new Promise((resolve) => waServer.listen(0, '127.0.0.1', resolve));
+  const waBase = `http://127.0.0.1:${waServer.address().port}`;
+  async function waReq(pathname, { method = 'GET', body, cookie, headers = {} } = {}) {
+    const res = await fetch(waBase + pathname, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    return { status: res.status, data, cookie: (res.headers.get('set-cookie') || '').split(';')[0] };
+  }
+  async function waOwner(mobile, students) {
+    const signup = await waReq('/api/auth/signup', {
+      method: 'POST',
+      body: {
+        libraryName: `Lib ${mobile}`, ownerName: 'Owner', mobile,
+        email: '', password: 'secret1', confirmPassword: 'secret1',
+      },
+    });
+    assert.equal(signup.status, 201);
+    await waDb.updateAccountApproval(signup.data.account.id, 'approved');
+    const login = await waReq('/api/auth/signin', {
+      method: 'POST', body: { identifier: mobile, password: 'secret1' },
+    });
+    assert.equal(login.status, 200);
+    const cookie = login.cookie;
+    if (students && students.length) {
+      const ws = (await waReq('/api/workspace', { cookie })).data.workspace;
+      ws.students.push(...students);
+      const put = await waReq('/api/workspace', { method: 'PUT', cookie, body: { workspace: ws } });
+      assert.equal(put.status, 200);
+    }
+    return { cookie, account: signup.data.account };
+  }
+  return { db: waDb, server: waServer, req: waReq, owner: waOwner };
+}
+
+test('whatsapp schedule dates: daysBefore + due date + overdue, 09:00 IST = 03:30 UTC', () => {
+  const dates = whatsappScheduleDates(
+    { enabled: true, sendTime: '09:00', timezone: 'Asia/Kolkata', daysBefore: [3, 1], onDueDate: true, overdueRepeatDays: 3, maxReminders: 5 },
+    '2026-01-10');
+  assert.deepEqual(dates.map((d) => d.date),
+    ['2026-01-07', '2026-01-09', '2026-01-10', '2026-01-13', '2026-01-16']);
+  assert.deepEqual(dates.map((d) => d.kind), ['before', 'before', 'due', 'overdue', 'overdue']);
+  assert.equal(dates[0].scheduledFor, '2026-01-07T03:30:00.000Z');
+  // Defaults + backward compatibility with a pre-schedule workspace.
+  const ws = sanitiseWorkspace(
+    { whatsapp: { templates: [{ name: 'fee' }], deliveryLog: [] } }, {}, { validateConflicts: false });
+  assert.deepEqual(ws.whatsapp.schedule, {
+    enabled: false, sendTime: '09:00', timezone: 'Asia/Kolkata', daysBefore: [3, 1],
+    onDueDate: true, overdueRepeatDays: 3, maxReminders: 5,
+    templateName: '', templateLanguage: 'en', messageTemplate: '',
+  });
+  assert.deepEqual(ws.whatsapp.queue, []);
+  assert.equal(ws.whatsapp.templates[0].name, 'fee');
+  assert.equal(normalizeWhatsappPhone('098765 43210'), '919876543210');
+  assert.equal(normalizeWhatsappPhone('+91 98765-43210'), '919876543210');
+  assert.equal(normalizeWhatsappPhone('9876543210'), '919876543210');
+  assert.equal(normalizeWhatsappPhone('12345'), '');
+});
+
+test('whatsapp queue builder: past-due catch-up (no flood), maxReminders, skips, dedupe', () => {
+  const ws = sanitiseWorkspace({
+    students: [
+      { name: 'Overdue', phone: '9876543210', fee: 1000, paidAmount: 0, dueDate: '2026-01-01', whatsappConsent: true },
+      { name: 'NoConsent', phone: '9876543211', fee: 500, dueDate: '2026-01-25', whatsappConsent: false },
+      { name: 'BadPhone', phone: '123', fee: 500, dueDate: '2026-01-25', whatsappConsent: true },
+      { name: 'Paid', phone: '9876543212', fee: 500, paidAmount: 500, dueDate: '2026-01-25', whatsappConsent: true },
+      { name: 'Inactive', phone: '9876543213', fee: 500, dueDate: '2026-01-25', whatsappConsent: true, membershipStatus: 'inactive' },
+    ],
+    whatsapp: { schedule: { enabled: true, sendTime: '09:00' } },
+  }, {}, { validateConflicts: false });
+  const now = new Date('2026-01-20T00:00:00Z'); // 05:30 IST
+  const queue = buildWhatsappQueue(ws, now);
+  const overdue = queue.filter((q) => q.studentName === 'Overdue');
+  assert.equal(overdue.length, 5); // maxReminders cap
+  assert.equal(overdue[0].kind, 'catchup');
+  assert.equal(overdue[0].scheduledFor, '2026-01-20T03:30:00.000Z'); // today 09:00 IST
+  assert.ok(overdue.every((q) => Date.parse(q.scheduledFor) > now.getTime()),
+    'no flood of past items');
+  assert.equal(queue.find((q) => q.studentName === 'NoConsent').reason, 'no_consent');
+  assert.equal(queue.find((q) => q.studentName === 'NoConsent').status, 'skipped');
+  assert.equal(queue.find((q) => q.studentName === 'BadPhone').reason, 'invalid_phone');
+  assert.ok(!queue.some((q) => q.studentName === 'Paid'), 'paid-up student excluded');
+  assert.ok(!queue.some((q) => q.studentName === 'Inactive'), 'inactive student excluded');
+  // Dedupe: rebuilding with the queue in place changes nothing.
+  ws.whatsapp.queue = queue;
+  const again = buildWhatsappQueue(ws, now);
+  assert.deepEqual(again.map((q) => q.id), queue.map((q) => q.id));
+  assert.equal(new Set(again.map((q) => q.reminderKey)).size, again.length);
+  // Disabling the schedule cancels pending items, keeps history.
+  ws.whatsapp.schedule.enabled = false;
+  const disabled = buildWhatsappQueue(ws, now);
+  assert.ok(disabled.filter((q) => q.studentName === 'Overdue')
+    .every((q) => q.status === 'cancelled' && q.reason === 'schedule_disabled'));
+});
+
+test('whatsapp reminders API: schedule/queue/retry/cancel, tenant isolation, honest cron', async () => {
+  const ctx = await makeWaServer({ CRON_SECRET: 'cron-secret-123', ADMIN_SETUP_CODE: 'test-setup-code-123456' });
+  try {
+    const a = await ctx.owner('9000000101', [
+      { name: 'Due Student', gender: 'boy', phone: '9811111111', fee: 1000, paidAmount: 0, dueDate: waDateOffset(-1), whatsappConsent: true },
+      { name: 'No Consent', gender: 'girl', phone: '9822222222', fee: 800, paidAmount: 0, dueDate: waDateOffset(5), whatsappConsent: false },
+      { name: 'Bad Phone', gender: 'boy', phone: '123', fee: 800, paidAmount: 0, dueDate: waDateOffset(5), whatsappConsent: true },
+      { name: 'Paid Up', gender: 'girl', phone: '9833333333', fee: 800, paidAmount: 800, dueDate: waDateOffset(5), whatsappConsent: true },
+    ]);
+    const b = await ctx.owner('9000000102', []);
+
+    const before = await ctx.req('/api/owner/whatsapp/reminders', { cookie: a.cookie });
+    assert.equal(before.status, 200);
+    assert.equal(before.data.ok, true);
+    assert.equal(before.data.configured, false);
+    assert.equal(before.data.integration.cronConfigured, true);
+    assert.equal(before.data.schedule.enabled, false);
+    assert.equal(before.data.schedule.sendTime, '09:00');
+    assert.deepEqual(before.data.queue, []);
+
+    const saved = await ctx.req('/api/owner/whatsapp/schedule', {
+      method: 'POST', cookie: a.cookie,
+      body: { schedule: { enabled: true, sendTime: '00:00', daysBefore: [1], onDueDate: true, overdueRepeatDays: 3, maxReminders: 5 } },
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.schedule.enabled, true);
+    const dueItems = saved.data.queue.filter((q) => q.studentName === 'Due Student');
+    assert.ok(dueItems.length >= 2 && dueItems.length <= 5);
+    assert.ok(dueItems.some((q) => Date.parse(q.scheduledFor) <= Date.now()), 'catch-up due now');
+    assert.equal(saved.data.queue.find((q) => q.studentName === 'No Consent').reason, 'no_consent');
+    assert.equal(saved.data.queue.find((q) => q.studentName === 'Bad Phone').reason, 'invalid_phone');
+    assert.ok(!saved.data.queue.some((q) => q.studentName === 'Paid Up'));
+    assert.ok(saved.data.stats.skipped >= 2);
+    assert.ok(saved.data.next.length >= 1);
+    // Flat-field schedule body is also accepted.
+    const flat = await ctx.req('/api/owner/whatsapp/schedule', {
+      method: 'POST', cookie: a.cookie, body: { sendTime: '00:00' },
+    });
+    assert.equal(flat.status, 200);
+    assert.equal(flat.data.schedule.enabled, true);
+
+    // Refresh dedupe: same ids, same count.
+    const r1 = await ctx.req('/api/owner/whatsapp/queue/refresh', { method: 'POST', cookie: a.cookie, body: {} });
+    const r2 = await ctx.req('/api/owner/whatsapp/queue/refresh', { method: 'POST', cookie: a.cookie, body: {} });
+    assert.deepEqual(r2.data.queue.map((q) => q.id), r1.data.queue.map((q) => q.id));
+
+    // Tenant isolation: owner B sees an empty queue and cannot act on A's items.
+    const bView = await ctx.req('/api/owner/whatsapp/reminders', { cookie: b.cookie });
+    assert.deepEqual(bView.data.queue, []);
+    const aItem = dueItems[0];
+    assert.equal((await ctx.req(`/api/owner/whatsapp/queue/${aItem.id}/cancel`,
+      { method: 'POST', cookie: b.cookie, body: {} })).status, 404);
+    assert.equal((await ctx.req(`/api/owner/whatsapp/queue/${aItem.id}/retry`,
+      { method: 'POST', cookie: b.cookie, body: {} })).status, 404);
+    assert.equal((await ctx.req('/api/owner/whatsapp/reminders')).status, 401);
+
+    // Retry without WhatsApp credentials: queued honestly, never sent.
+    const retry = await ctx.req(`/api/owner/whatsapp/queue/${aItem.id}/retry`,
+      { method: 'POST', cookie: a.cookie, body: {} });
+    assert.equal(retry.status, 503);
+    assert.equal(retry.data.code, 'INTEGRATION_NOT_CONFIGURED');
+    assert.equal(retry.data.item.status, 'queued');
+    assert.ok(!retry.data.queue.some((q) => q.status === 'sent'));
+
+    // Cancel a future item; refresh must not recreate it.
+    const futureItem = r1.data.queue.find((q) => q.studentName === 'Due Student'
+      && Date.parse(q.scheduledFor) > Date.now() && q.id !== aItem.id);
+    const cancelled = await ctx.req(`/api/owner/whatsapp/queue/${futureItem.id}/cancel`,
+      { method: 'POST', cookie: a.cookie, body: {} });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.data.item.status, 'cancelled');
+    const r3 = await ctx.req('/api/owner/whatsapp/queue/refresh', { method: 'POST', cookie: a.cookie, body: {} });
+    assert.equal(r3.data.queue.find((q) => q.id === futureItem.id).status, 'cancelled');
+
+    // Cron auth + not-configured honesty.
+    assert.equal((await ctx.req('/api/cron/whatsapp-reminders')).status, 401);
+    assert.equal((await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer wrong' } })).status, 401);
+    const cron = await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer cron-secret-123' } });
+    assert.equal(cron.status, 503);
+    assert.equal(cron.data.code, 'INTEGRATION_NOT_CONFIGURED');
+    assert.equal(cron.data.processed, 0);
+    assert.ok(cron.data.pending >= 1);
+    const afterCron = await ctx.req('/api/owner/whatsapp/reminders', { cookie: a.cookie });
+    assert.ok(!afterCron.data.queue.some((q) => q.status === 'sent'), 'nothing marked sent');
+    // x-cron-secret header form also works (same honest 503 here).
+    assert.equal((await ctx.req('/api/cron/whatsapp-reminders',
+      { method: 'POST', headers: { 'x-cron-secret': 'cron-secret-123' }, body: {} })).status, 503);
+
+    // Admin overview exposes integration + queue stats (no student data).
+    await ctx.req('/api/admin/setup', {
+      method: 'POST',
+      body: { setupCode: 'test-setup-code-123456', password: 'adminpass1', confirmPassword: 'adminpass1' },
+    });
+    const adminLogin = await ctx.req('/api/admin/signin', { method: 'POST', body: { password: 'adminpass1' } });
+    const overview = await ctx.req('/api/admin/overview', { cookie: adminLogin.cookie });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.data.whatsapp.integration.configured, false);
+    assert.equal(overview.data.whatsapp.integration.cronConfigured, true);
+    assert.equal(overview.data.whatsapp.librariesWithScheduleEnabled, 1);
+    assert.ok(overview.data.whatsapp.queue.skipped >= 2);
+    assert.ok(!JSON.stringify(overview.data.whatsapp).includes('9811111111'));
+  } finally {
+    ctx.server.close();
+  }
+});
+
+test('whatsapp cron: CRON_SECRET unset returns 503 CRON_NOT_CONFIGURED', async () => {
+  const ctx = await makeWaServer({});
+  try {
+    const r = await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer anything' } });
+    assert.equal(r.status, 503);
+    assert.equal(r.data.code, 'CRON_NOT_CONFIGURED');
+  } finally {
+    ctx.server.close();
+  }
+});
+
+test('whatsapp cron provider success/failure with stubbed fetch, retry, no resend', async () => {
+  const ctx = await makeWaServer({
+    CRON_SECRET: 'cron-secret-456',
+    WHATSAPP_ACCESS_TOKEN: 'test-token',
+    WHATSAPP_PHONE_NUMBER_ID: '1234567890',
+  });
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  let providerMode = 'success';
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).includes('graph.facebook.com')) {
+      calls.push({ url: String(url), options, body: JSON.parse(options.body) });
+      if (providerMode === 'success') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ messages: [{ id: `wamid.test${calls.length}` }] }),
+        };
+      }
+      return {
+        ok: false, status: 400,
+        json: async () => ({ error: { message: 'Template name does not exist' } }),
+      };
+    }
+    return realFetch(url, options);
+  };
+  try {
+    const a = await ctx.owner('9000000201', [
+      { name: 'Due Student', gender: 'boy', phone: '9811111111', fee: 1000, paidAmount: 200, dueDate: waDateOffset(-1), whatsappConsent: true },
+    ]);
+    const saved = await ctx.req('/api/owner/whatsapp/schedule', {
+      method: 'POST', cookie: a.cookie,
+      body: { schedule: { enabled: true, sendTime: '00:00', templateName: 'fee_reminder', templateLanguage: 'en' } },
+    });
+    assert.equal(saved.data.configured, true);
+
+    const cron = await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer cron-secret-456' } });
+    assert.equal(cron.status, 200);
+    assert.equal(cron.data.ok, true);
+    assert.equal(cron.data.sent, 1);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.includes('/1234567890/messages'));
+    assert.equal(calls[0].options.headers.Authorization, 'Bearer test-token');
+    assert.equal(calls[0].body.to, '919811111111');
+    assert.equal(calls[0].body.type, 'template');
+    assert.equal(calls[0].body.template.name, 'fee_reminder');
+    assert.deepEqual(
+      calls[0].body.template.components[0].parameters.map((p) => p.text),
+      ['Due Student', '800', waDateOffset(-1), 'Lib 9000000201']);
+
+    const view = await ctx.req('/api/owner/whatsapp/reminders', { cookie: a.cookie });
+    const sentItem = view.data.queue.find((q) => q.status === 'sent');
+    assert.ok(sentItem);
+    assert.equal(sentItem.providerMessageId, 'wamid.test1');
+    assert.equal(sentItem.attempts, 1);
+    const ws = (await ctx.req('/api/workspace', { cookie: a.cookie })).data.workspace;
+    assert.equal(ws.whatsapp.deliveryLog.length, 1);
+    assert.equal(ws.whatsapp.deliveryLog[0].status, 'sent');
+    assert.equal(ws.whatsapp.deliveryLog[0].providerMessageId, 'wamid.test1');
+
+    // Cron rerun + refresh: sent item is never resent or duplicated.
+    const cron2 = await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer cron-secret-456' } });
+    assert.equal(cron2.data.sent, 0);
+    assert.equal(calls.length, 1);
+    const refreshed = await ctx.req('/api/owner/whatsapp/queue/refresh',
+      { method: 'POST', cookie: a.cookie, body: {} });
+    assert.equal(refreshed.data.queue.filter((q) => q.reminderKey === sentItem.reminderKey).length, 1);
+    assert.equal(refreshed.data.queue.find((q) => q.id === sentItem.id).status, 'sent');
+    // Sent items cannot be retried or cancelled.
+    assert.equal((await ctx.req(`/api/owner/whatsapp/queue/${sentItem.id}/retry`,
+      { method: 'POST', cookie: a.cookie, body: {} })).status, 409);
+    assert.equal((await ctx.req(`/api/owner/whatsapp/queue/${sentItem.id}/cancel`,
+      { method: 'POST', cookie: a.cookie, body: {} })).status, 409);
+
+    // Provider failure: item failed with error + attempts, then retry succeeds.
+    const ws2 = (await ctx.req('/api/workspace', { cookie: a.cookie })).data.workspace;
+    ws2.students.push({
+      name: 'Second Student', gender: 'girl', phone: '9844444444', fee: 600,
+      paidAmount: 0, dueDate: waDateOffset(-2), whatsappConsent: true,
+    });
+    assert.equal((await ctx.req('/api/workspace',
+      { method: 'PUT', cookie: a.cookie, body: { workspace: ws2 } })).status, 200);
+    await ctx.req('/api/owner/whatsapp/queue/refresh', { method: 'POST', cookie: a.cookie, body: {} });
+    providerMode = 'fail';
+    const cron3 = await ctx.req('/api/cron/whatsapp-reminders',
+      { headers: { Authorization: 'Bearer cron-secret-456' } });
+    assert.equal(cron3.data.failed, 1);
+    const view2 = await ctx.req('/api/owner/whatsapp/reminders', { cookie: a.cookie });
+    const failedItem = view2.data.queue.find((q) => q.studentName === 'Second Student' && q.status === 'failed');
+    assert.ok(failedItem);
+    assert.match(failedItem.error, /Template name does not exist/);
+    assert.equal(failedItem.attempts, 1);
+    providerMode = 'success';
+    const retry = await ctx.req(`/api/owner/whatsapp/queue/${failedItem.id}/retry`,
+      { method: 'POST', cookie: a.cookie, body: {} });
+    assert.equal(retry.status, 200);
+    assert.equal(retry.data.item.status, 'sent');
+    assert.equal(retry.data.item.attempts, 2);
+    assert.ok(retry.data.item.providerMessageId.startsWith('wamid.test'));
+
+    // Existing single-send endpoint still works through the shared helper.
+    const single = await ctx.req('/api/owner/whatsapp/send', {
+      method: 'POST', cookie: a.cookie,
+      body: { studentId: 'STU-001', message: 'Fee reminder' },
+    });
+    assert.equal(single.status, 200);
+    assert.equal(single.data.status, 'sent');
+    assert.equal(calls[calls.length - 1].body.type, 'text');
+  } finally {
+    globalThis.fetch = realFetch;
+    ctx.server.close();
+  }
 });

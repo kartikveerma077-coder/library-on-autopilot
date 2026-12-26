@@ -527,6 +527,178 @@ function sanitiseAuditLog(input) {
   }).filter((a) => a.action);
 }
 
+/* ---------------- WhatsApp reminders: schedule + queue ----------------
+ * workspace.whatsapp.schedule / .queue are server-owned (the owner PUT
+ * /api/workspace handler preserves the stored copies; schedule changes go
+ * through POST /api/owner/whatsapp/schedule). Nothing here sends anything:
+ * sending happens only in the cron/retry handlers via the real Meta
+ * WhatsApp Business Cloud API, and an item is 'sent' only after the
+ * provider confirms. */
+const DEFAULT_WHATSAPP_SCHEDULE = {
+  enabled: false,
+  sendTime: '09:00',
+  timezone: 'Asia/Kolkata',
+  daysBefore: [3, 1],
+  onDueDate: true,
+  overdueRepeatDays: 3,
+  maxReminders: 5,
+  templateName: '',
+  templateLanguage: 'en',
+  messageTemplate: '',
+};
+const WHATSAPP_QUEUE_STATUSES = ['scheduled', 'queued', 'sent', 'failed', 'skipped', 'cancelled'];
+
+function validTimezone(v) {
+  const tz = str(v, 64);
+  if (!tz) return DEFAULT_WHATSAPP_SCHEDULE.timezone;
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch { return DEFAULT_WHATSAPP_SCHEDULE.timezone; }
+}
+function sanitiseWhatsappSchedule(input) {
+  const s = obj(input);
+  const d = DEFAULT_WHATSAPP_SCHEDULE;
+  let daysBefore = arr(s.daysBefore, 10)
+    .map((x) => Math.round(num(x, -1)))
+    .filter((x) => x >= 0 && x <= 60);
+  daysBefore = [...new Set(daysBefore)].sort((a, b) => b - a);
+  if (s.daysBefore !== undefined && !Array.isArray(s.daysBefore)) daysBefore = [...d.daysBefore];
+  else if (s.daysBefore === undefined) daysBefore = [...d.daysBefore];
+  return {
+    enabled: bool(s.enabled, d.enabled),
+    sendTime: timeOr(s.sendTime, d.sendTime),
+    timezone: validTimezone(s.timezone),
+    daysBefore,
+    onDueDate: bool(s.onDueDate, d.onDueDate),
+    overdueRepeatDays: Math.min(30, Math.max(1,
+      Math.round(num(s.overdueRepeatDays, d.overdueRepeatDays)) || d.overdueRepeatDays)),
+    maxReminders: Math.min(20, Math.max(1,
+      Math.round(num(s.maxReminders, d.maxReminders)) || d.maxReminders)),
+    // Template names are Meta identifiers (lowercase/underscore); keep as typed.
+    templateName: str(s.templateName, 120),
+    templateLanguage: str(s.templateLanguage, 20) || d.templateLanguage,
+    messageTemplate: str(s.messageTemplate, 2000),
+  };
+}
+function sanitiseWhatsappQueue(input) {
+  const seen = new Set();
+  return arr(input, 5000).map((item) => {
+    const q = obj(item);
+    let id = str(q.id, 80) || randId('waq');
+    if (seen.has(id)) id = `${id}-${seen.size + 1}`;
+    seen.add(id);
+    return {
+      id,
+      studentId: str(q.studentId, 32).toUpperCase(),
+      studentName: str(q.studentName, 120),
+      phone: str(q.phone, 32),
+      dueDate: dateOrEmpty(q.dueDate),
+      amount: money(q.amount),
+      scheduledFor: isoOr(q.scheduledFor),
+      status: WHATSAPP_QUEUE_STATUSES.includes(q.status) ? q.status : 'scheduled',
+      reason: str(q.reason, 120),
+      kind: ['before', 'due', 'overdue', 'catchup'].includes(q.kind) ? q.kind : '',
+      attempts: Math.min(100, Math.max(0, Math.round(num(q.attempts, 0)))),
+      providerMessageId: str(q.providerMessageId, 120),
+      error: str(q.error, 500),
+      reminderKey: str(q.reminderKey, 200),
+      createdAt: isoOr(q.createdAt) || new Date().toISOString(),
+      updatedAt: isoOr(q.updatedAt) || isoOr(q.createdAt) || new Date().toISOString(),
+    };
+  }).filter((q) => q.studentId && q.scheduledFor)
+    .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
+}
+
+// Normalise a mobile for WhatsApp: strip punctuation, drop a leading 0
+// (Indian trunk prefix), add country code 91 to a bare 10-digit number.
+// Returns '' when the result is not 10-15 digits.
+function normalizeWhatsappPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  if (digits.length === 10) digits = `91${digits}`;
+  return /^\d{10,15}$/.test(digits) ? digits : '';
+}
+
+/* Date helpers in the schedule timezone (default Asia/Kolkata). */
+function addDays(dateStr, days) {
+  const d = new Date(Date.parse(`${dateStr}T00:00:00Z`) + days * 24 * 3600 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+function daysBetween(fromDateStr, toDateStr) {
+  return Math.round((Date.parse(`${toDateStr}T00:00:00Z`)
+    - Date.parse(`${fromDateStr}T00:00:00Z`)) / (24 * 3600 * 1000));
+}
+function dateInTimezone(now, timezone) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const get = (t) => parts.find((p) => p.type === t).value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
+}
+// Instant (UTC ISO) of `dateStr` at `timeStr` wall-clock in `timezone`.
+function zonedTimeToUtcIso(dateStr, timeStr, timezone) {
+  const [y, mo, da] = dateStr.split('-').map(Number);
+  const [h, mi] = timeStr.split(':').map(Number);
+  let utc = Date.UTC(y, mo - 1, da, h, mi);
+  // Two passes settle the offset (incl. DST edges) without a tz library.
+  for (let i = 0; i < 2; i += 1) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone, hourCycle: 'h23',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+    }).formatToParts(new Date(utc));
+    const get = (t) => Number(parts.find((p) => p.type === t).value);
+    const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'),
+      get('hour') % 24, get('minute'), get('second'));
+    utc += Date.UTC(y, mo - 1, da, h, mi) - asUtc;
+  }
+  return new Date(utc).toISOString();
+}
+
+// Pure schedule maths: the reminder candidate dates for one due date, in
+// chronological order — dueDate-daysBefore each, dueDate itself when
+// onDueDate, then overdue every overdueRepeatDays. Generation continues
+// past maxReminders when `now` is given and early candidates are already
+// past (long-overdue student), so the caller can pick one catch-up plus
+// future slots instead of a flood of past items; without `now` exactly
+// the first maxReminders candidates are returned. `enabled` is ignored
+// here (buildWhatsappQueue enforces it).
+function whatsappScheduleDates(scheduleInput, dueDate, now) {
+  const schedule = sanitiseWhatsappSchedule(scheduleInput);
+  if (!isDate(dueDate)) return [];
+  const candidates = [];
+  const seen = new Set();
+  const push = (date, kind) => {
+    if (seen.has(date)) return;
+    seen.add(date);
+    candidates.push({
+      date,
+      kind,
+      scheduledFor: zonedTimeToUtcIso(date, schedule.sendTime, schedule.timezone),
+    });
+  };
+  for (const days of schedule.daysBefore) push(addDays(dueDate, -days), 'before');
+  if (schedule.onDueDate) push(dueDate, 'due');
+  candidates.sort((a, b) => a.date.localeCompare(b.date));
+  const nowMs = now ? new Date(now).getTime() : null;
+  // Overdue slots: enough to reach maxReminders total, and (when now is
+  // known) enough future slots beyond today for a late-enabled schedule.
+  const horizon = nowMs !== null
+    ? addDays(dateInTimezone(new Date(nowMs), schedule.timezone),
+      schedule.overdueRepeatDays * (schedule.maxReminders + 1))
+    : null;
+  for (let k = 1; k <= 500; k += 1) {
+    const date = addDays(dueDate, k * schedule.overdueRepeatDays);
+    if (candidates.length >= schedule.maxReminders
+      && (!horizon || date > horizon)) break;
+    push(date, 'overdue');
+    if (horizon && date > horizon && candidates.length >= schedule.maxReminders) break;
+  }
+  candidates.sort((a, b) => a.date.localeCompare(b.date));
+  return candidates;
+}
+
 function sanitiseWhatsapp(input) {
   const w = obj(input);
   return {
@@ -553,6 +725,8 @@ function sanitiseWhatsapp(input) {
         createdAt: isoOr(d.createdAt) || new Date().toISOString(),
       };
     }),
+    schedule: sanitiseWhatsappSchedule(w.schedule),
+    queue: sanitiseWhatsappQueue(w.queue),
   };
 }
 
@@ -614,7 +788,11 @@ function defaultWorkspace(account) {
     conversations: [],
     notifications: [],
     auditLog: [],
-    whatsapp: { templates: [], deliveryLog: [] },
+    whatsapp: {
+      templates: [], deliveryLog: [],
+      schedule: { ...DEFAULT_WHATSAPP_SCHEDULE, daysBefore: [...DEFAULT_WHATSAPP_SCHEDULE.daysBefore] },
+      queue: [],
+    },
     integrationSettings: defaultIntegrationSettings(),
   };
 }
@@ -729,6 +907,231 @@ function computeFeeReminders(studentsOrWorkspace, todayStr, settingsArg) {
       if (Boolean(a.dueDate) !== Boolean(b.dueDate)) return a.dueDate ? -1 : 1;
       return b.totalDue - a.totalDue;
     });
+}
+
+/* ---------------- WhatsApp reminder queue builder ----------------
+ * Regenerates workspace.whatsapp.queue from real fee/due data, merging
+ * with the existing queue so refresh/cron reruns never duplicate or
+ * resend: identity is reminderKey = studentId|dueDate|scheduledDate
+ * (amount deliberately excluded — a part-payment updates the pending
+ * item's amount instead of creating a second reminder for the same day).
+ *
+ * Rules:
+ * - Schedule disabled: pending items are cancelled (schedule_disabled),
+ *   history (sent/failed/skipped/cancelled) is kept, nothing new added.
+ * - Only active students with fee due > 0 and a dueDate get reminders.
+ *   Paid-up / inactive students get no new item (a pending item is
+ *   cancelled with reason no_due / inactive); they are not recorded as
+ *   skipped, so the queue is not flooded with every paid student.
+ * - No consent / invalid phone / missing dueDate: ONE skipped item per
+ *   student per due cycle with reason no_consent / invalid_phone /
+ *   no_due_date. If the student later becomes eligible, that item is
+ *   revived to scheduled on the next refresh.
+ * - maxReminders caps sent+pending+failed per student per due cycle.
+ * - Missed candidates (schedule enabled late, cron down, long overdue)
+ *   collapse into ONE catch-up item for today at sendTime; the next
+ *   reminders follow the normal overdue spacing. After a catch-up is
+ *   sent, another is not created until overdueRepeatDays have passed.
+ * Returns the new queue array (does not mutate the workspace). */
+function whatsappReminderKey(studentId, dueDate, scheduledDate) {
+  return `${studentId}|${dueDate}|${scheduledDate}`;
+}
+function whatsappQueueId(reminderKey) {
+  // Stable id from the key (FNV-1a) so refresh keeps the same id.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < reminderKey.length; i += 1) {
+    hash ^= reminderKey.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `waq-${hash.toString(36)}`;
+}
+function whatsappQueueStats(queue) {
+  const stats = { scheduled: 0, queued: 0, sent: 0, failed: 0, skipped: 0, cancelled: 0 };
+  for (const item of Array.isArray(queue) ? queue : []) {
+    if (stats[item.status] !== undefined) stats[item.status] += 1;
+  }
+  return stats;
+}
+function buildWhatsappQueue(workspace, nowInput) {
+  const ws = obj(workspace);
+  const now = nowInput ? new Date(nowInput) : new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const whatsapp = sanitiseWhatsapp(ws.whatsapp);
+  const schedule = whatsapp.schedule;
+  const existing = whatsapp.queue;
+  const students = arr(ws.students, 5000);
+  const byId = new Map(students.map((s) => [String(s.studentId || '').toUpperCase(), s]));
+  const reminders = new Map(computeFeeReminders(ws).map((r) => [r.studentId, r]));
+  const today = dateInTimezone(now, schedule.timezone);
+
+  const queue = [];
+  const keptKeys = new Set();
+  const keep = (item) => { queue.push(item); if (item.reminderKey) keptKeys.add(item.reminderKey); };
+
+  // Eligibility of a student right now: {ok} or {reason}.
+  function eligibility(student) {
+    if (!student) return { reason: 'student_removed' };
+    if ((student.membershipStatus || 'active') !== 'active') return { reason: 'inactive' };
+    const reminder = reminders.get(student.studentId);
+    if (!reminder || reminder.dueAmount <= 0) return { reason: 'no_due' };
+    if (!isDate(student.dueDate)) return { reason: 'no_due_date' };
+    if (!student.whatsappConsent) return { reason: 'no_consent' };
+    if (!normalizeWhatsappPhone(student.phone)) return { reason: 'invalid_phone' };
+    return { ok: true, reminder };
+  }
+
+  // Pass 1: carry over existing items, cancelling pending ones that are
+  // no longer valid. Skipped items for now-eligible students are dropped
+  // here and recreated as scheduled below (same key, same id).
+  const revivedKeys = new Set();
+  for (const item of existing) {
+    const student = byId.get(item.studentId);
+    if (item.status === 'scheduled' || item.status === 'queued') {
+      if (!schedule.enabled) {
+        keep({ ...item, status: 'cancelled', reason: 'schedule_disabled', updatedAt: nowIso });
+        continue;
+      }
+      const elig = eligibility(student);
+      // A pending item for an old due cycle (dueDate changed) is stale.
+      const staleCycle = student && isDate(student.dueDate) && item.dueDate !== student.dueDate;
+      if (!elig.ok || staleCycle) {
+        keep({
+          ...item, status: 'cancelled',
+          reason: staleCycle ? 'due_date_changed' : elig.reason, updatedAt: nowIso,
+        });
+        continue;
+      }
+      keep({
+        ...item,
+        studentName: student.name || item.studentName,
+        phone: normalizeWhatsappPhone(student.phone),
+        amount: elig.reminder.totalDue,
+      });
+      continue;
+    }
+    if (item.status === 'skipped' && schedule.enabled) {
+      const elig = eligibility(student);
+      if (elig.ok && item.dueDate === student.dueDate) { revivedKeys.add(item.reminderKey); continue; }
+      if (!elig.ok && ['no_consent', 'invalid_phone', 'no_due_date'].includes(elig.reason)
+        && student && (item.dueDate === student.dueDate || !item.dueDate)) {
+        keep({ ...item, reason: elig.reason, studentName: student.name || item.studentName });
+        continue;
+      }
+      if (!elig.ok && ['no_due', 'inactive', 'student_removed'].includes(elig.reason)) continue;
+      keep(item);
+      continue;
+    }
+    keep(item); // sent / failed / cancelled history is immutable here
+  }
+
+  if (schedule.enabled) {
+    // Pass 2: add missing reminders per eligible / skipped student.
+    for (const student of students) {
+      if ((student.membershipStatus || 'active') !== 'active') continue;
+      const reminder = reminders.get(student.studentId);
+      if (!reminder || reminder.dueAmount <= 0) continue; // no_due: excluded
+      const elig = eligibility(student);
+      const mine = queue.filter(
+        (q) => q.studentId === student.studentId && q.dueDate === (student.dueDate || ''));
+      if (!elig.ok) {
+        // One skipped record per student per due cycle.
+        if (mine.some((q) => q.status === 'skipped')) continue;
+        const scheduledDate = isDate(student.dueDate) ? student.dueDate : today;
+        const key = whatsappReminderKey(student.studentId, student.dueDate || '', scheduledDate);
+        if (keptKeys.has(key)) continue;
+        keep({
+          id: whatsappQueueId(key),
+          studentId: student.studentId,
+          studentName: student.name || '',
+          phone: normalizeWhatsappPhone(student.phone) || str(student.phone, 32),
+          dueDate: student.dueDate || '',
+          amount: reminder.totalDue,
+          scheduledFor: zonedTimeToUtcIso(scheduledDate, schedule.sendTime, schedule.timezone),
+          status: 'skipped',
+          reason: elig.reason,
+          kind: '',
+          attempts: 0,
+          providerMessageId: '',
+          error: '',
+          reminderKey: key,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        continue;
+      }
+
+      const counted = mine.filter(
+        (q) => ['sent', 'scheduled', 'queued', 'failed'].includes(q.status)).length;
+      let slots = schedule.maxReminders - counted;
+      if (slots <= 0) continue;
+      const existingKeys = new Set(mine.map((q) => q.reminderKey));
+      const candidates = whatsappScheduleDates(schedule, student.dueDate, now)
+        .filter((c) => !existingKeys.has(
+          whatsappReminderKey(student.studentId, student.dueDate, c.date)));
+      const missed = candidates.filter((c) => Date.parse(c.scheduledFor) <= nowMs);
+      const future = candidates.filter((c) => Date.parse(c.scheduledFor) > nowMs);
+      const pendingPastDue = mine.some((q) => ['scheduled', 'queued'].includes(q.status)
+        && Date.parse(q.scheduledFor) <= nowMs);
+      const lastSent = mine.filter((q) => q.status === 'sent')
+        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0];
+      const toAdd = [];
+      if (missed.length && !pendingPastDue && slots > 0) {
+        // Spacing after a sent reminder: overdue students wait
+        // overdueRepeatDays; a missed pre-due reminder may catch up
+        // the next day.
+        const spacingDays = student.dueDate < today ? schedule.overdueRepeatDays : 1;
+        const lastSentDate = lastSent
+          ? dateInTimezone(new Date(lastSent.updatedAt), schedule.timezone) : '';
+        if (!lastSent || daysBetween(lastSentDate, today) >= spacingDays) {
+          const latest = missed[missed.length - 1];
+          toAdd.push({
+            date: latest.date,
+            kind: 'catchup',
+            scheduledFor: zonedTimeToUtcIso(today, schedule.sendTime, schedule.timezone),
+          });
+          slots -= 1;
+        }
+      }
+      for (const candidate of future) {
+        if (slots <= 0) break;
+        toAdd.push(candidate);
+        slots -= 1;
+      }
+      for (const candidate of toAdd) {
+        const key = whatsappReminderKey(student.studentId, student.dueDate, candidate.date);
+        if (keptKeys.has(key) && !revivedKeys.has(key)) continue;
+        keep({
+          id: whatsappQueueId(key),
+          studentId: student.studentId,
+          studentName: student.name || '',
+          phone: normalizeWhatsappPhone(student.phone),
+          dueDate: student.dueDate,
+          amount: reminder.totalDue,
+          scheduledFor: candidate.scheduledFor,
+          status: 'scheduled',
+          reason: '',
+          kind: candidate.kind,
+          attempts: 0,
+          providerMessageId: '',
+          error: '',
+          reminderKey: key,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+  }
+
+  // Deterministic ids could theoretically collide for different keys;
+  // suffix duplicates so ids stay unique within the library.
+  const seenIds = new Set();
+  for (const item of queue) {
+    if (seenIds.has(item.id)) item.id = `${item.id}-${seenIds.size + 1}`;
+    seenIds.add(item.id);
+  }
+  return queue.sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor)
+    || a.reminderKey.localeCompare(b.reminderKey));
 }
 
 /* ---------------- pro-rata ---------------- */
@@ -1022,4 +1425,12 @@ module.exports = {
   calculateProRata,
   shiftsOverlap,
   validateWorkspaceConflicts,
+  DEFAULT_WHATSAPP_SCHEDULE,
+  sanitiseWhatsappSchedule,
+  sanitiseWhatsappQueue,
+  normalizeWhatsappPhone,
+  whatsappScheduleDates,
+  buildWhatsappQueue,
+  whatsappQueueStats,
+  whatsappReminderKey,
 };
