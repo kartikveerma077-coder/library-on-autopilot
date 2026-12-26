@@ -8,6 +8,9 @@
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
+/* Perf: search typing par har key par pura page re-render nahi hota. */
+const debounce = (fn, ms = 90) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const rafThrottle = (fn) => { let queued = false; return (...a) => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; fn(...a); }); }; };
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }; // local date (IST), not UTC
@@ -125,7 +128,7 @@ function showAuthError(msg) {
   const el = $('#authError');
   el.textContent = msg || '';
   el.classList.toggle('hidden', !msg);
-  if (msg) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); toastErr(msg); }
+  if (msg) { el.scrollIntoView({ block: 'center' }); toastErr(msg); }
 }
 function showAuthOk(msg) { const el = $('#authOk'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
 function resetUiState() {
@@ -482,7 +485,8 @@ function markWhatsappOpened(studentId) {
   $$(`[data-wa-opened-for="${CSS.escape(String(studentId))}"]`).forEach((el) => {
     el.outerHTML = waOpenedHtml(s);
   });
-  saveWorkspace(); // background save; WhatsApp khulna isse rukta nahi
+  // WhatsApp pehle khule, save baad mein background mein — click slow nahi hoga.
+  setTimeout(() => { saveWorkspace(); }, 0);
 }
 /* Why a student cannot get a WhatsApp button right now (null = sab theek). */
 const waIssueOf = (s) => {
@@ -549,14 +553,18 @@ function feeStatusOf(s) {
   if (num(s.paidAmount) > 0) return { key: 'partial', label: '◐ Partial · Due ' + money(due) };
   return { key: 'due', label: 'Due ' + money(due) };
 }
+let feeRemindersCache = { key: '', value: null };
 function feeReminders() {
   const t = today();
+  const cacheKey = t + ':' + workspaceDirty + ':' + workspace.students.length;
+  if (feeRemindersCache.key === cacheKey && feeRemindersCache.value) return feeRemindersCache.value;
   const local = activeStudents().map((s) => {
     const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(s.dueDate || '') ? s.dueDate : '';
     const days = dueDate ? Math.round((Date.parse(t) - Date.parse(dueDate)) / 86400000) : 0;
     return { ...s, dueAmount: dueOf(s), overdue: Boolean(dueDate && days > 0), daysOverdue: Math.max(0, days), dueSoon: Boolean(dueDate && days <= 0 && days >= -3) };
   }).filter((s) => s.dueAmount > 0)
     .sort((a, b) => (b.overdue - a.overdue) || String(a.dueDate || '9999').localeCompare(String(b.dueDate || '9999')) || b.dueAmount - a.dueAmount);
+  feeRemindersCache = { key: cacheKey, value: local };
   return local;
 }
 function addHistory(student, text) {
@@ -668,7 +676,7 @@ function animateCounters(root) {
     const target = Number(m[0].replace(/,/g, ''));
     if (!Number.isFinite(target) || target === 0) { el.textContent = raw; return; }
     const prefix = raw.slice(0, m.index); const suffix = raw.slice(m.index + m[0].length);
-    const start = performance.now(); const dur = 700;
+    const start = performance.now(); const dur = 320;
     const tick = (now) => {
       const p = Math.min(1, (now - start) / dur);
       const eased = 1 - Math.pow(1 - p, 3);
@@ -1160,7 +1168,7 @@ const goSection = (name) => {
   const more = $('#mobileMoreBtn');
   if (more) more.setAttribute('aria-expanded', 'false');
   renderDashboard();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.scrollTo(0, 0);
 };
 
 function renderOverview() {
@@ -1647,7 +1655,7 @@ function openSeatDetails(seatId) {
     await saveWorkspace(`${student.name} ko Seat ${seat.label} par bitha diya ✓`);
     renderDashboard();
   }
-  $('#seatAssignSearch').addEventListener('input', renderAssignList);
+  $('#seatAssignSearch').addEventListener('input', debounce(renderAssignList, 60));
   renderAssignList();
   $('#seatAddNewStudent').addEventListener('click', () => {
     closeModal();
@@ -1831,13 +1839,14 @@ function renderStudents() {
       : `<div class="card empty-state"><h3>🎓 Abhi koi student nahi hai</h3>
           <p class="muted">Pehla student add karo — use Student ID milega (jaise STU-001) Student Portal ke liye. Boy = red seat ♂, Girl = blue seat ♀.</p>
           <button type="button" class="primary flush" id="emptyAddStudent">➕ Pehla Student Add Karo</button></div>`}`;
-  $('#studentSearch').addEventListener('input', (e) => {
-    studentSearch = e.target.value;
-    const pos = e.target.selectionStart;
+  const onStudentSearch = debounce(() => {
+    if (section !== 'students') return;
+    const pos = ($('#studentSearch') || {}).selectionStart;
     renderStudents();
     const input = $('#studentSearch');
-    input.focus(); input.setSelectionRange(pos, pos);
-  });
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 90);
+  $('#studentSearch').addEventListener('input', (e) => { studentSearch = e.target.value; onStudentSearch(); });
   $('#studentStatusFilter').addEventListener('change', (e) => { studentStatusFilter = e.target.value; renderStudents(); });
   $('#studentShiftFilter').addEventListener('change', (e) => { studentShiftFilter = e.target.value; renderStudents(); });
   $$('[data-student-chip]').forEach((b) => b.addEventListener('click', () => {
@@ -2492,7 +2501,7 @@ function renderWhatsApp() {
       ? { name: sample.name, amount: sample.dueAmount, library: workspace.settings.libraryName, dueDate: sample.dueDate || '' }
       : { name: '(Student ka naam)', amount: '(due amount)', library: workspace.settings.libraryName, dueDate: '(due date)' });
   };
-  $('#waMessageTemplate').addEventListener('input', updatePreview);
+  $('#waMessageTemplate').addEventListener('input', rafThrottle(updatePreview));
   updatePreview();
   $('#waEnabled').addEventListener('change', (e) => {
     toast(e.target.checked ? 'Reminder list ON — Save dabana mat bhoolna 💾' : 'Reminder list OFF — Save dabana mat bhoolna 💾');
@@ -2923,7 +2932,7 @@ function renderBroadcast() {
           `<p><strong>${esc(s.name)}</strong> <span class="muted">(${esc(s.studentId)})</span> ${waActionHtml(s, { text: message })}</p>`).join('')
         : '');
     const linksEl = $('#bcLinks');
-    if (linksEl) linksEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (linksEl) linksEl.scrollIntoView({ block: 'start' });
   };
 }
 
@@ -3179,10 +3188,10 @@ function renderReceipts() {
       : '<p class="muted">No payments yet. Collect a fee and a receipt will appear here.</p>'}
     </div>
     <div id="receiptArea"></div>`;
-  $('#receiptSearch').addEventListener('input', (e) => {
-    const q = e.target.value.toLowerCase();
+  const filterReceipts = rafThrottle((q) => {
     $$('[data-receipt-row]').forEach((row) => { row.style.display = row.dataset.receiptRow.includes(q) ? '' : 'none'; });
   });
+  $('#receiptSearch').addEventListener('input', (e) => filterReceipts(e.target.value.toLowerCase()));
   $('#exportPaymentsBtn').addEventListener('click', () => {
     const lines = [['Receipt', 'Date', 'Student ID', 'Student', 'Amount', 'Type', 'Method', 'Status'],
       ...workspace.payments.map((p) => [p.receiptNo, p.date, p.studentId, p.studentName, p.amount, p.type, p.method, p.status])];
@@ -3194,7 +3203,7 @@ function renderReceipts() {
     $('#receiptArea').innerHTML = receiptHtml(p) +
       '<p><button type="button" class="small-btn" id="receiptPrintBtn">🖨 Print Receipt</button></p>';
     $('#receiptPrintBtn').addEventListener('click', () => printHtml(receiptHtml(p)));
-    $('#receiptArea').scrollIntoView({ behavior: 'smooth' });
+    $('#receiptArea').scrollIntoView();
   }));
   $$('[data-print-receipt]').forEach((b) => b.addEventListener('click', () => {
     const p = workspace.payments.find((x) => x.id === b.dataset.printReceipt);
@@ -3658,13 +3667,13 @@ function renderAdminLibraries() {
         : '<p class="muted">No libraries found.</p>'}
     </div>`;
   const search = $('#adminSearch');
-  search.addEventListener('input', (e) => {
-    adminSearchQ = e.target.value;
-    const pos = e.target.selectionStart;
+  const onAdminSearch = debounce(() => {
+    const pos = ($('#adminSearch') || {}).selectionStart;
     renderAdminLibraries();
     const input = $('#adminSearch');
-    input.focus(); input.setSelectionRange(pos, pos);
-  });
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 90);
+  search.addEventListener('input', (e) => { adminSearchQ = e.target.value; onAdminSearch(); });
   wireAdminLibraryActions();
   $$('[data-set-fee]').forEach((b) => b.addEventListener('click', () => {
     const input = document.querySelector(`[data-fee-input="${CSS.escape(b.dataset.setFee)}"]`);

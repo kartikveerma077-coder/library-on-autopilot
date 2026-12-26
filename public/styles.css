@@ -948,3 +948,25 @@ tbody tr:hover{background:rgba(6,182,212,.06)}
 .wa-issue-label{font-size:.86rem;font-weight:750;color:var(--danger,#b91c1c)}
 .wa-centre-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:.6rem}
 @media(max-width:640px){.seat-detail-kv{grid-template-columns:1fr 1fr}.wa-action{width:100%}.wa-action .wa-btn{width:100%;justify-content:center;min-height:54px}}
+
+/* ===== Smooth/fast tap polish: button dabate hi turant khule ===== */
+*{-webkit-tap-highlight-color:transparent}
+button,a,.seat,.chip,.action-tile,.summary-tile,.sidenav button,.mobile-nav button{touch-action:manipulation}
+button,.small-btn,.chip,.action-tile,.summary-tile,.seat,.student-card,.kpi,.card,.tab,.sidenav button,.mobile-nav button{
+  transition:transform .14s ease,box-shadow .14s ease,background-color .14s ease,color .14s ease,border-color .14s ease}
+button:active,.small-btn:active,.chip:active,.action-tile:active,.summary-tile:active,.seat:active,.tab:active,.mobile-nav button:active{
+  transform:scale(.97)}
+.page>*{animation-duration:.18s}
+.page>*:nth-child(2),.page>*:nth-child(3),.page>*:nth-child(4),.page>*:nth-child(5){animation-delay:0s}
+.seat-grid .seat{animation-duration:.18s}
+.seat-grid .seat:nth-child(n){animation-delay:0s}
+.student-card,.auth-card,.error,.ok{animation-duration:.18s}
+.chart .chart-bar{animation-duration:.35s}
+.progress>div{transition-duration:.45s}
+.toast{animation-duration:.16s}
+.student-card{content-visibility:auto;contain-intrinsic-size:auto 220px}
+@media (max-width:860px){
+  /* Phone par heavy blur/infinite animation jank karta hai — halka rakho */
+  .topbar,.sidebar,.mobile-nav,.modal-backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}
+  .auth-glow::before,.auth-glow::after,.logo,.hero,.wa-centre-cta{animation:none}
+}

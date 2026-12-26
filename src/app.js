@@ -1693,9 +1693,18 @@ function createApp({ db, env = process.env } = {}) {
 
       if (req.method === 'GET' && STATIC[pathname]) {
         const [file, type] = STATIC[pathname];
+        const filePath = path.join(PUBLIC_DIR, file);
+        const stat = fs.statSync(filePath);
+        const etag = '"' + stat.size + '-' + Math.round(stat.mtimeMs) + '"';
         securityHeaders(res);
-        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache' });
-        return res.end(fs.readFileSync(path.join(PUBLIC_DIR, file)));
+        // ETag: dobara khulne par file phir download nahi hoti (304),
+        // lekin naya deploy turant dikhta hai kyunki etag badal jata hai.
+        if (req.headers['if-none-match'] === etag) {
+          res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+          return res.end();
+        }
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag });
+        return res.end(fs.readFileSync(filePath));
       }
       return fail(res, 404, 'Not found.');
     } catch (err) {
