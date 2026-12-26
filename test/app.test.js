@@ -1391,12 +1391,16 @@ test('frontend: clean seat tiles, no arrows, wa.me links normalised + khola trac
   const fs = require('node:fs');
   const path = require('node:path');
   const src = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
-  // Seat tiles: icon + number + short first name only; no arrows/buttons on tile.
+  // Seat tiles: icon + clear seat number + full student name/status; no arrows/buttons.
   assert.ok(!src.includes('◀') && !src.includes('▶'), 'no seat move arrows');
   assert.ok(!src.includes('data-seat-move') && !src.includes('seat-assign-btn'), 'no clutter buttons on seat tile');
   assert.match(src, /seat seat-tile/);
-  assert.match(src, /seat-tile-no/);
-  assert.match(src, /seat-tile-name/);
+  assert.match(src, /seat-tile-no"><small>Seat<\/small>/);
+  assert.match(src, /const tileName = s \? String\(s\.name \|\| ''\)\.trim\(\)/);
+  assert.match(src, /'Reserved'/);
+  assert.match(src, /'Band Hai'/);
+  assert.match(src, /'Khaali'/);
+  assert.match(src, /seat-tile-name">\$\{esc\(tileName\)\}/);
   assert.match(src, /seat-detail-sheet/, 'whole-tile tap opens seat detail sheet');
   // WhatsApp: wa.me only for a valid Indian mobile, big green buttons,
   // tappable fix actions instead of dead muted text, khola timestamp saved.

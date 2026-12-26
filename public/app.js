@@ -1315,19 +1315,22 @@ function renderSeats() {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(seat);
   });
-  /* Clean tile only: status icon + seat number + short first name.
+  /* Clean tile: status icon + seat number + student full name clearly.
      No arrows, no buttons, no fees/details on the tile — poori detail
      tile tap karne par seat detail sheet mein khulti hai. */
   const seatCard = (seat) => {
     const st = seatState(seat);
     const s = st.occupant;
-    const firstName = s ? String(s.name || '').trim().split(/\s+/)[0].slice(0, 10) : '';
+    const tileName = s ? String(s.name || '').trim()
+      : st.key === 'reserved' ? 'Reserved'
+      : st.key === 'unavailable' ? 'Band Hai'
+      : 'Khaali';
     const tip = `Seat ${seat.label} · ${st.label}${s ? ' · ' + s.name + ' (' + s.studentId + ', ' + s.shift + ')' : ''} — tap for details`;
     return `<div class="seat seat-tile ${st.key}" draggable="true" data-seat-card="${esc(seat.id)}" title="${esc(tip)}"
         role="button" tabindex="0" aria-label="${esc(tip)}">
       <span class="seat-tile-icon" aria-hidden="true">${st.icon}</span>
-      <span class="seat-tile-no">${esc(seat.label)}</span>
-      ${firstName ? `<span class="seat-tile-name">${esc(firstName)}</span>` : ''}
+      <span class="seat-tile-no"><small>Seat</small>${esc(seat.label)}</span>
+      <span class="seat-tile-name">${esc(tileName)}</span>
     </div>`;
   };
   const occupiedCount = (statusCounts.boy || 0) + (statusCounts.girl || 0) + (statusCounts.unknown || 0);
