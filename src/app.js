@@ -9,7 +9,7 @@ const {
   hashRecoveryCode, findRecoveryCodeIndex,
 } = require('./security');
 const {
-  defaultWorkspace, sanitiseWorkspace, computeFeeReminders, computeAnalytics,
+  defaultWorkspace, sanitiseWorkspace, computeFeeReminders, computeAnalytics, applyMonthlyFeeCycle,
   sanitiseWhatsappSchedule, buildWhatsappQueue,
   whatsappQueueStats,
 } = require('./workspace');
@@ -312,6 +312,12 @@ function createApp({ db, env = process.env } = {}) {
       const migrated = sanitiseWorkspace(workspace.data || {}, account, { validateConflicts: false });
       workspace = await db.saveWorkspace(account.id, migrated);
     }
+    // Monthly fee cycle: 1 tarikh (ya owner ki due date) par nayi fees
+    // apne aap pending. Duplicate nahi hota, history safe rehti hai.
+    const cleanWs = sanitiseWorkspace(workspace.data || {}, account, { validateConflicts: false });
+    const cycle = applyMonthlyFeeCycle(cleanWs);
+    if (cycle.changed) workspace = await db.saveWorkspace(account.id, cleanWs);
+    else workspace = { ...workspace, data: cleanWs };
     return workspace;
   }
 
@@ -766,7 +772,7 @@ function createApp({ db, env = process.env } = {}) {
       .sort((a, b) => String(b.date).localeCompare(String(a.date)));
     const reminder = computeFeeReminders(data)
       .find((r) => r.studentId === student.studentId) || null;
-    const dueAmount = Math.max(0, (student.fee || 0) - (student.paidAmount || 0));
+    const dueAmount = Math.max(0, (student.fee || 0) + (student.pendingDue || 0) - (student.paidAmount || 0));
     const broadcasts = (data.broadcasts || []).filter((b) => {
       if (b.status && b.status !== 'sent') return false;
       if (Array.isArray(b.recipientIds) && b.recipientIds.length) {
@@ -1686,6 +1692,7 @@ function createApp({ db, env = process.env } = {}) {
           clean.whatsapp.queue = existingClean.whatsapp.queue;
           clean.whatsapp.deliveryLog = [];
           mergeServerOwned(clean, existingClean);
+          applyMonthlyFeeCycle(clean); // purana tab cycle wapas na kare
           const saved = await db.saveWorkspace(account.id, clean);
           return sendJson(res, 200, {
             workspace: saved.data, version: saved.version, updatedAt: saved.updatedAt,

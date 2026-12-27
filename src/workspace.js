@@ -263,6 +263,10 @@ function sanitiseSettings(input, account) {
     receiptText: str(s.receiptText, 1000),
     // Late-fee policy used by fee reminders (0 = no late fee).
     lateFeePerDay: money(s.lateFeePerDay),
+    feeCycle: {
+      enabled: obj(s.feeCycle).enabled !== false,
+      dueDay: Math.min(28, Math.max(1, Math.round(num(obj(s.feeCycle).dueDay, 1)) || 1)),
+    },
     lateFeeGraceDays: Math.min(90, Math.max(0, Math.round(num(s.lateFeeGraceDays, 0)))),
     seatColors: {
       male: hexColor(colors.male, DEFAULT_SEAT_COLORS.male),
@@ -378,6 +382,8 @@ function sanitiseStudent(raw, ctx) {
     shiftId: shift ? shift.id : 'full-day',
     fee: money(st.fee),
     paidAmount: money(st.paidAmount),
+    pendingDue: money(st.pendingDue),
+    feeCycleMonth: /^\d{4}-\d{2}$/.test(String(st.feeCycleMonth || '')) ? st.feeCycleMonth : '',
     securityDeposit: money(st.securityDeposit),
     dueDate: dateOrEmpty(st.dueDate),
     joinedDate: admissionDate,
@@ -839,6 +845,79 @@ function sanitiseWorkspace(input, account, options = {}) {
   return workspace;
 }
 
+
+/* ---------------- monthly fee cycle ----------------
+   Har mahine dueDay (default 1 tarikh) par active students ki nayi fees
+   pending ho jati hai. Purani unpaid fees pendingDue mein aage badhti hai,
+   advance paidAmount mein adjust hota hai, payment history kabhi nahi
+   udti. feeCycleMonth duplicate cycle rokta hai. */
+const monthKeyOf = (dateStr) => String(dateStr || '').slice(0, 7);
+function nextMonthKey(mk) {
+  const [y, m] = mk.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m, 1));
+  return d.toISOString().slice(0, 7);
+}
+function applyMonthlyFeeCycle(workspace, todayStr, opts = {}) {
+  const today = isDate(todayStr) ? todayStr
+    : new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const currentMonth = monthKeyOf(today);
+  const todayDay = Number(today.slice(8, 10));
+  const fc = (workspace.settings && workspace.settings.feeCycle) || {};
+  const dueDay = Math.min(28, Math.max(1, Math.round(Number(fc.dueDay)) || 1));
+  const result = { changed: false, applied: [], count: 0, totalDue: 0, month: currentMonth, dueDay };
+  if (fc.enabled === false && !opts.force) return result;
+  for (const st of workspace.students || []) {
+    if (!st.feeCycleMonth) {
+      // Pehli baar (purana data): dueDate se andaza, lekin zyada se zyada
+      // ek mahina peeche — purani date se saalo ki fees ek saath nahi judegi.
+      const prevMonth = nextMonthKey(monthKeyOf(
+        new Date(Date.UTC(Number(currentMonth.slice(0, 4)), Number(currentMonth.slice(5, 7)) - 2, 1))
+          .toISOString().slice(0, 10)));
+      const derived = isDate(st.dueDate) ? monthKeyOf(st.dueDate) : currentMonth;
+      st.feeCycleMonth = derived < prevMonth ? prevMonth : derived;
+      result.changed = true;
+    }
+    const active = (st.membershipStatus || 'active') === 'active';
+    if (!active) {
+      // Band student par naye mahine ki fees nahi; purani pending safe.
+      if (st.feeCycleMonth < currentMonth) { st.feeCycleMonth = currentMonth; result.changed = true; }
+      continue;
+    }
+    if (!(Number(st.fee) > 0)) continue;
+    let guard = 0;
+    while (st.feeCycleMonth < currentMonth && guard < 24) {
+      guard += 1;
+      const next = nextMonthKey(st.feeCycleMonth);
+      if (next === currentMonth && todayDay < dueDay && !opts.force) break;
+      const payable = (Number(st.fee) || 0) + (Number(st.pendingDue) || 0);
+      const paid = Number(st.paidAmount) || 0;
+      const unpaid = Math.max(0, Math.round((payable - paid) * 100) / 100);
+      const advance = Math.max(0, Math.round((paid - payable) * 100) / 100);
+      st.pendingDue = unpaid;
+      st.paidAmount = advance;
+      st.feeCycleMonth = next;
+      st.dueDate = `${next}-${String(dueDay).padStart(2, '0')}`;
+      st.history = Array.isArray(st.history) ? st.history : [];
+      const totalDue = Math.max(0, (Number(st.fee) || 0) + unpaid - advance);
+      st.history.push({
+        id: randId('hist'), type: 'fee-cycle', date: today, createdAt: new Date().toISOString(),
+        text: `Naye mahine (${next}) ki fees pending ho gayi: mahine ki fees ${st.fee}`
+          + (unpaid ? ` + purani pending ${unpaid}` : '')
+          + (advance ? ` - advance adjust ${advance}` : '')
+          + ` = total due ${totalDue}. Purani payment history safe hai.`,
+        note: '', amount: totalDue,
+      });
+      result.changed = true;
+      if (next === currentMonth) {
+        result.applied.push({ studentId: st.studentId, name: st.name, totalDue });
+      }
+    }
+  }
+  result.count = result.applied.length;
+  result.totalDue = Math.round(result.applied.reduce((sum, x) => sum + x.totalDue, 0) * 100) / 100;
+  return result;
+}
+
 /* ---------------- fee reminders ---------------- */
 // Automatic fee reminders computed from workspace data (nothing stored, no
 // message sent by the server). Inactive/deactivated students are excluded.
@@ -860,7 +939,8 @@ function computeFeeReminders(studentsOrWorkspace, todayStr, settingsArg) {
     .map((s) => {
       const fee = Number(s.fee) || 0;
       const paidAmount = Number(s.paidAmount) || 0;
-      const dueAmount = Math.max(0, fee - paidAmount);
+      const pendingDue = Number(s.pendingDue) || 0;
+      const dueAmount = Math.max(0, fee + pendingDue - paidAmount);
       const dueDate = isDate(s.dueDate) ? s.dueDate : '';
       const daysOverdue = dueDate
         ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${dueDate}T00:00:00Z`)) / dayMs)
@@ -873,7 +953,7 @@ function computeFeeReminders(studentsOrWorkspace, todayStr, settingsArg) {
         studentId: s.studentId, name: s.name, phone: s.phone || '',
         gender: ['boy', 'girl'].includes(s.gender) ? s.gender : 'unknown',
         seat: s.seat ?? null, seatId: s.seatId || null, shift: s.shift || 'Full-Day',
-        fee, paidAmount, dueAmount, lateFee,
+        fee, paidAmount, pendingDue, feeCycleMonth: s.feeCycleMonth || '', dueAmount, lateFee,
         totalDue: Math.round((dueAmount + lateFee) * 100) / 100,
         dueDate,
         overdue,
@@ -1183,7 +1263,7 @@ function computeFinance(workspace, monthArg) {
   const pendingPayments = sum(payments.filter((p) => p.status === 'pending'));
   const activeStudents = students.filter((s) => (s.membershipStatus || 'active') === 'active');
   const unpaidAmount = Math.round(activeStudents.reduce(
-    (t, s) => t + Math.max(0, (Number(s.fee) || 0) - (Number(s.paidAmount) || 0)), 0) * 100) / 100;
+    (t, s) => t + Math.max(0, (Number(s.fee) || 0) + (Number(s.pendingDue) || 0) - (Number(s.paidAmount) || 0)), 0) * 100) / 100;
   const expectedFees = sum(activeStudents.map((s) => ({ amount: Number(s.fee) || 0 })));
   const collectedFees = sum(activeStudents.map((s) => ({ amount: Math.min(Number(s.paidAmount) || 0, Number(s.fee) || 0) })));
 
@@ -1387,6 +1467,7 @@ module.exports = {
   defaultWorkspace,
   sanitiseWorkspace,
   computeFeeReminders,
+  applyMonthlyFeeCycle,
   computeAnalytics,
   computeFinance,
   calculateProRata,

@@ -1030,3 +1030,16 @@ button:active,.small-btn:active,.chip:active,.action-tile:active,.summary-tile:a
   .seat .seat-tile-no{font-size:1.55rem}
 }
 @media(prefers-reduced-motion:reduce){.chart-point .chart-bar{transition:none}}
+
+/* Monthly fee cycle + Sabko WhatsApp queue (phone friendly) */
+.fee-cycle-card .toolbar, .wa-queue-actions { flex-wrap: wrap; gap: .6rem; align-items: center; }
+.fee-cycle-card .inline-label { display: inline-flex; align-items: center; gap: .4rem; }
+.fee-cycle-card .inline-label input { width: 4.5rem; min-height: 44px; font-size: 16px; }
+.wa-send-queue .wa-send-all { width: 100%; min-height: 52px; font-size: 1.05rem; }
+.wa-queue-progress { height: 10px; border-radius: 999px; background: rgba(22,163,74,.18); overflow: hidden; margin: .5rem 0; }
+.wa-queue-progress span { display: block; height: 100%; background: #16a34a; border-radius: 999px; transition: width .25s ease; }
+.wa-queue-actions .wa-btn, .wa-queue-actions .small-btn { min-height: 48px; }
+@media (max-width: 560px) {
+  .wa-queue-actions > *, .fee-cycle-card .toolbar > * { flex: 1 1 100%; }
+  .fee-cycle-card .inline-label input { flex: 1; }
+}

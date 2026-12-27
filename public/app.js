@@ -1,6 +1,6 @@
 'use strict';
 /* Library On Autopilot frontend (vanilla, no CDN — CSP self only).
-   Accounts/tenant data live on the server. localStorage: language + theme ONLY.
+   Accounts/tenant data live on the server. localStorage: language, theme + WhatsApp send-queue progress ONLY.
    Seat colours (user choice): boy/male = RED, girl/female = BLUE,
    available = green, reserved = yellow, unavailable = grey.
    Colours are configurable via workspace.settings.seatColors and are always
@@ -242,6 +242,8 @@ function normalizeWorkspace(ws) {
   };
   w.settings.seatColors = { ...DEFAULT_SEAT_COLORS, ...(w.settings.seatColors || {}) };
   w.settings.proRata = { holidays: [], rounding: 'nearest', billingDays: 30, ...(w.settings.proRata || {}) };
+  w.settings.feeCycle = { enabled: true, dueDay: 1, ...(w.settings.feeCycle || {}) };
+  w.settings.feeCycle.dueDay = Math.min(28, Math.max(1, Math.round(num(w.settings.feeCycle.dueDay)) || 1));
   if (!Array.isArray(w.settings.proRata.holidays)) w.settings.proRata.holidays = [];
   w.settings.totalSeats = Math.min(1000, Math.max(1, num(w.settings.totalSeats) || 60));
 
@@ -285,7 +287,9 @@ function normalizeWorkspace(ws) {
       emergencyContact: s.emergencyContact || '', seat: seatLabel ? (Number(seatLabel) || seatLabel) : null,
       seatId: matched ? matched.id : (s.seatId || null), shift: s.shift || 'Full-Day', shiftId: s.shiftId || '',
       admissionDate: s.admissionDate || s.joinedDate || '', emergencyName: s.emergencyName || '', emergencyPhone: s.emergencyPhone || '',
-      fee: num(s.fee), paidAmount: num(s.paidAmount), securityDeposit: num(s.securityDeposit),
+      fee: num(s.fee), paidAmount: num(s.paidAmount), pendingDue: num(s.pendingDue),
+      feeCycleMonth: /^\d{4}-\d{2}$/.test(s.feeCycleMonth || '') ? s.feeCycleMonth : '',
+      securityDeposit: num(s.securityDeposit),
       dueDate: s.dueDate || '', joinedDate: s.joinedDate || '', membershipStatus: s.membershipStatus || 'active',
       whatsappConsent: s.whatsappConsent !== false, notes: s.notes || '',
       lastWhatsappOpenedAt: s.lastWhatsappOpenedAt || lastWaHistory || '',
@@ -390,8 +394,9 @@ async function doSaveWorkspace(successMsg) {
 }
 const cur = () => (workspace && workspace.settings.currency) || '₹';
 const money = (v) => cur() + Math.round(num(v)).toLocaleString('en-IN');
-const dueOf = (s) => Math.max(0, num(s.fee) - num(s.paidAmount));
-const advanceOf = (s) => Math.max(0, num(s.paidAmount) - num(s.fee));
+const dueOf = (s) => Math.max(0, num(s.fee) + num(s.pendingDue) - num(s.paidAmount));
+const advanceOf = (s) => Math.max(0, num(s.paidAmount) - num(s.fee) - num(s.pendingDue));
+const payableOf = (s) => num(s.fee) + num(s.pendingDue);
 const activeStudents = () => workspace.students.filter((s) => s.membershipStatus !== 'inactive' && s.membershipStatus !== 'deactivated');
 const waPhone = (phone) => {
   let digits = String(phone || '').replace(/\D/g, '');
@@ -1979,7 +1984,7 @@ function openStudentModal(student, preset) {
   const s = student || {
     name: '', gender: '', phone: '', email: '', dob: '', address: '', emergencyContact: '',
     seat: preset.seat || null, seatId: preset.seatId || null, shift: preset.shift || 'Full-Day',
-    fee: '', paidAmount: 0, securityDeposit: 0, dueDate: '', joinedDate: today(),
+    fee: '', paidAmount: 0, pendingDue: 0, feeCycleMonth: thisMonth(), securityDeposit: 0, dueDate: '', joinedDate: today(),
     membershipStatus: 'active', whatsappConsent: true, notes: '', history: [],
   };
   openModal(student ? `Edit Student (${student.studentId})` : 'Add Student', `
@@ -2039,6 +2044,8 @@ function openStudentModal(student, preset) {
       dob: fd.get('dob'), address: fd.get('address'), emergencyContact: fd.get('emergencyContact'),
       seat: seat ? (Number(seat.label) || seat.label) : null, seatId: seat ? seat.id : null,
       shift: shiftVal, fee: num(fd.get('fee')), paidAmount: num(fd.get('paidAmount')),
+      pendingDue: student ? num(student.pendingDue) : 0,
+      feeCycleMonth: student && student.feeCycleMonth ? student.feeCycleMonth : thisMonth(),
       securityDeposit: num(fd.get('securityDeposit')), joinedDate: fd.get('joinedDate'),
       dueDate: fd.get('dueDate'), membershipStatus: fd.get('membershipStatus'),
       whatsappConsent: fd.get('whatsappConsent') === 'on', notes: fd.get('notes'),
@@ -2260,7 +2267,7 @@ function openCollectFeeModal(s, presetType) {
   if (!s) return;
   const due = dueOf(s);
   openModal(`Collect Payment — ${s.name} (${s.studentId})`, `
-    <p>${nameHtml(s)} · Fee ${money(s.fee)} · Paid ${money(s.paidAmount)} ·
+    <p>${nameHtml(s)} · Mahine ki fee ${money(s.fee)}${num(s.pendingDue) ? ' + purani pending ' + money(s.pendingDue) : ''} · Paid ${money(s.paidAmount)} ·
       <span class="badge ${feeStatusOf(s).key}">${esc(feeStatusOf(s).label)}</span> · Deposit held ${money(s.securityDeposit)}</p>
     <div class="grid2">
       <label><span>Payment Type</span><select name="type" id="collectType">
@@ -2299,6 +2306,56 @@ function openCollectFeeModal(s, presetType) {
     return ok;
   }, 'Record Payment');
 }
+
+/* ---------- monthly fee cycle (1 tarikh auto pending) ---------- */
+const feeCycleCfg = () => ({ enabled: true, dueDay: 1, ...((workspace.settings || {}).feeCycle || {}) });
+function cycleEligible() {
+  return activeStudents().filter((st) => num(st.fee) > 0
+    && (!st.feeCycleMonth || st.feeCycleMonth < thisMonth()));
+}
+function cyclePreview(st) {
+  // Ek cycle aage badhne par total due kitna hoga (purani pending + nayi
+  // fees - advance adjust). Server bhi yehi hisaab lagata hai.
+  const payable = payableOf(st); const paid = num(st.paidAmount);
+  const unpaid = Math.max(0, payable - paid);
+  const advance = Math.max(0, paid - payable);
+  return { unpaid, advance, totalDue: Math.max(0, num(st.fee) + unpaid - advance) };
+}
+function applyCycleToStudent(st) {
+  const { unpaid, advance, totalDue } = cyclePreview(st);
+  st.pendingDue = unpaid; st.paidAmount = advance;
+  st.feeCycleMonth = thisMonth();
+  st.dueDate = `${thisMonth()}-${String(feeCycleCfg().dueDay).padStart(2, '0')}`;
+  addHistory(st, `Naye mahine (${thisMonth()}) ki fees pending ho gayi: mahine ki fees ${money(st.fee)}`
+    + (unpaid ? ` + purani pending ${money(unpaid)}` : '')
+    + (advance ? ` - advance adjust ${money(advance)}` : '')
+    + ` = total due ${money(totalDue)}. Purani payment history safe hai.`);
+  return totalDue;
+}
+function openBulkPendingModal() {
+  const eligible = cycleEligible();
+  const already = activeStudents().filter((st) => num(st.fee) > 0 && st.feeCycleMonth === thisMonth()).length;
+  if (!eligible.length) {
+    toastOk(`Is mahine (${thisMonth()}) ki fees pehle se pending hai — ${already} students. Duplicate nahi hoga ✓`);
+    return;
+  }
+  const total = eligible.reduce((sum, st) => sum + cyclePreview(st).totalDue, 0);
+  openModal('Is Mahine Ki Fees Pending Karo', `
+    <p><strong>${eligible.length} students</strong> ki is mahine ki fees pending ho jayegi.</p>
+    <p>Total due hoga: <strong>${money(total)}</strong> (purani pending jud jayegi, advance adjust ho jayega).</p>
+    <p class="muted">Purani payment history safe rahegi. Jo student pehle se is mahine mein hai (${already}), uski fees dobara pending nahi hogi.</p>
+    <div class="wa-queue-item"><div class="wa-queue-main">
+      ${eligible.slice(0, 10).map((st) => `<div>${esc(st.name)} ${genderBadge(st)} <span class="muted">${esc(st.studentId)}</span> — due <strong>${money(cyclePreview(st).totalDue)}</strong></div>`).join('')}
+      ${eligible.length > 10 ? `<div class="muted">…aur ${eligible.length - 10} students</div>` : ''}
+    </div></div>`, async () => {
+    let sum = 0;
+    eligible.forEach((st) => { sum += applyCycleToStudent(st); });
+    whatsappState = null;
+    const ok = await saveWorkspace(`${eligible.length} students ki fees pending ho gayi ✓ Total due ${money(sum)}`);
+    renderDashboard();
+    return ok;
+  }, `✓ Haan, ${eligible.length} Students Ki Fees Pending Karo`);
+}
 function renderFees() {
   const students = activeStudents();
   const reminders = feeReminders();
@@ -2333,6 +2390,20 @@ function renderFees() {
       Kis student ko kis date par reminder bhejna hai, wo list bhi wahi milegi.</p>
       <button type="button" class="primary flush" id="feesOpenWaCentre">💬 WhatsApp Reminders Kholo</button>
     </div>
+    <div class="card fee-cycle-card"><h3>🗓️ Har Mahine Ki Fees — Apne Aap Pending</h3>
+      <p>Har mahine ki <strong>${feeCycleCfg().dueDay} tarikh</strong> ko sab active students ki nayi fees
+      apne aap pending ho jati hai aur WhatsApp list ready milti hai. Purani pending jud jati hai,
+      advance adjust ho jata hai, payment history safe rehti hai.</p>
+      <div class="toolbar">
+        <button type="button" class="primary flush" id="feesBulkPending">🧾 Is Mahine Ki Fees Pending Karo</button>
+        <label class="inline-label"><span>Due date (tarikh)</span>
+          <input type="number" id="feeCycleDueDay" min="1" max="28" value="${feeCycleCfg().dueDay}"></label>
+        <button type="button" class="small-btn" id="feeCycleSaveDay">💾 Date Save Karo</button>
+      </div>
+      <p class="muted">${cycleEligible().length
+        ? `${cycleEligible().length} students ki is mahine ki fees abhi pending karni hai — upar wala button dabao.`
+        : `Is mahine (${thisMonth()}) ki fees sabki pending ho chuki hai ✓ Duplicate nahi hoga.`}</p>
+    </div>
     <div class="card"><h3>Fees lene ke tareeke</h3>
       <p>💬 <strong>Simple WhatsApp:</strong> <span class="badge paid">✓ Ready hai</span> green button dabao, message ready milega, Send dabao.</p>
       <p>💳 <strong>Razorpay online collection:</strong>
@@ -2350,6 +2421,13 @@ function renderFees() {
             <button type="button" class="small-btn" id="feesAddStudent">➕ Student Add Karo</button></div>`}
     </div>`;
   $('#feesOpenWaCentre').addEventListener('click', () => goSection('whatsapp'));
+  $('#feesBulkPending').addEventListener('click', openBulkPendingModal);
+  $('#feeCycleSaveDay').addEventListener('click', async () => {
+    const day = Math.min(28, Math.max(1, Math.round(num($('#feeCycleDueDay').value)) || 1));
+    workspace.settings.feeCycle = { ...feeCycleCfg(), dueDay: day };
+    const ok = await saveWorkspace(`Due date har mahine ki ${day} tarikh set ho gayi ✓`);
+    if (ok) renderFees();
+  });
   const feesAdd = $('#feesAddStudent');
   if (feesAdd) feesAdd.addEventListener('click', () => openStudentModal(null, {}));
   $$('[data-collect]').forEach((b) => b.addEventListener('click', () =>
@@ -2467,6 +2545,107 @@ function waQueueRow(q, withActions) {
     </div>
   </div>`;
 }
+
+/* ---------- Sabko WhatsApp Bhejo (ek-ek karke queue) ----------
+   Simple WhatsApp mein ek tap se sabko automatic message NAHI jata.
+   Ye queue ek-ek student ka WhatsApp kholti hai, owner Send dabata hai,
+   wapas aane par Next student ready milta hai. Progress phone par save
+   rehta hai taaki beech mein ruk jaye to wahi se resume ho. */
+const WA_QUEUE_KEY = 'loa-wa-send-queue';
+function loadWaSendQueue() {
+  try {
+    const q = JSON.parse(localStorage.getItem(WA_QUEUE_KEY) || 'null');
+    if (q && Array.isArray(q.ids) && q.library === workspace.settings.libraryName) return q;
+  } catch { /* ignore */ }
+  return null;
+}
+function saveWaSendQueue(q) {
+  try {
+    if (q) localStorage.setItem(WA_QUEUE_KEY, JSON.stringify(q));
+    else localStorage.removeItem(WA_QUEUE_KEY);
+  } catch { /* ignore */ }
+}
+const waSendEligible = () => feeReminders().filter((st) => !waIssueOf(st));
+function waSendQueueHtml() {
+  const eligible = waSendEligible();
+  const ineligible = feeReminders().length - eligible.length;
+  const q = loadWaSendQueue();
+  const honest = `<p class="muted">⚠️ Simple WhatsApp mein <strong>ek tap se sabko automatic nahi jata</strong> —
+    ek-ek student ka WhatsApp khulega, tumhe har baar <strong>Send</strong> dabana hoga.
+    Wapas aate hi agla student ready milega.</p>`;
+  if (q && q.index < q.ids.length) {
+    const currentId = q.ids[q.index];
+    const st = workspace.students.find((x) => x.studentId === currentId);
+    const total = q.ids.length;
+    if (!st || dueOf(st) <= 0) {
+      return `<div class="card wa-send-queue"><h3>💬 Sabko WhatsApp Bhejo — ${q.index + 1}/${total}</h3>
+        <p>${esc(currentId)} ki fees ab due nahi hai ya student nahi mila.</p>${honest}
+        <div class="toolbar"><button type="button" class="primary flush" id="waQueueNext">⏭️ Next Student</button>
+        <button type="button" class="small-btn" id="waQueueStop">✕ Queue Band Karo</button></div></div>`;
+    }
+    return `<div class="card wa-send-queue"><h3>💬 Sabko WhatsApp Bhejo — ${q.index + 1}/${total}</h3>
+      <div class="wa-queue-progress" role="progressbar" aria-valuenow="${q.index}" aria-valuemax="${total}">
+        <span style="width:${Math.round((q.index / total) * 100)}%"></span></div>
+      <p class="wa-big-line"><strong>${esc(st.name)}</strong>${genderBadge(st)}
+        <span class="muted">${esc(st.studentId)} · 📱 ${esc(st.phone)}</span></p>
+      <p>💰 Due <strong>${money(dueOf(st))}</strong>${st.dueDate ? ' · Due date: ' + esc(st.dueDate) : ''}
+        ${q.opened.includes(st.studentId) ? ' · 🕐 WhatsApp khola tha' : ''}</p>
+      ${honest}
+      <div class="toolbar wa-queue-actions">
+        <span id="waQueueOpenWrap">${waActionHtml(st, { label: `💬 ${q.index + 1}/${total} — ${esc(st.name)} Ko WhatsApp Kholo`, reminder: true })}</span>
+        <button type="button" class="small-btn" id="waQueueSkip">⏭️ Skip Karo</button>
+        <button type="button" class="small-btn" id="waQueueStop">✕ Queue Band Karo</button>
+      </div>
+      <p class="muted">WhatsApp khulne ke baad Send dabao, phir yahan wapas aao — agla student (${Math.min(q.index + 2, total)}/${total}) ready milega. Beech mein band kar do to yahi se resume hoga.</p>
+    </div>`;
+  }
+  if (q && q.index >= q.ids.length && q.ids.length) {
+    return `<div class="card wa-send-queue"><h3>🎉 Sabko WhatsApp khol diya — ${q.ids.length}/${q.ids.length}</h3>
+      <p>Queue poori ho gayi. Dhyaan rahe: message tabhi gaya jab tumne WhatsApp mein <strong>Send</strong> dabaya.</p>
+      <div class="toolbar"><button type="button" class="small-btn" id="waQueueStop">✓ Theek Hai, Band Karo</button>
+      ${eligible.length ? `<button type="button" class="primary flush" id="waQueueStart">💬 Phir Se Sabko WhatsApp Bhejo (${eligible.length})</button>` : ''}</div></div>`;
+  }
+  return `<div class="card wa-send-queue"><h3>💬 Sabko WhatsApp Bhejo</h3>
+    <p><strong>${eligible.length} students</strong> ki fees due hai aur WhatsApp ready hai${ineligible ? ` · ${ineligible} student ka number/consent theek karna hai (neeche list mein button milega)` : ''}.</p>
+    ${honest}
+    ${eligible.length
+      ? `<button type="button" class="primary flush wa-send-all" id="waQueueStart">💬 Sabko WhatsApp Bhejo (${eligible.length} students, ek-ek karke)</button>`
+      : '<p class="muted">Abhi koi due student WhatsApp ke liye ready nahi hai.</p>'}
+  </div>`;
+}
+function bindWaSendQueue() {
+  const start = $('#waQueueStart');
+  if (start) start.addEventListener('click', () => {
+    const ids = waSendEligible().map((st) => st.studentId);
+    if (!ids.length) return;
+    saveWaSendQueue({ ids, index: 0, opened: [], skipped: [], library: workspace.settings.libraryName, startedAt: new Date().toISOString() });
+    renderWhatsApp();
+  });
+  const advance = (kind) => {
+    const q = loadWaSendQueue();
+    if (!q) return;
+    const currentId = q.ids[q.index];
+    if (kind === 'opened' && currentId && !q.opened.includes(currentId)) q.opened.push(currentId);
+    if (kind === 'skipped' && currentId && !q.skipped.includes(currentId)) q.skipped.push(currentId);
+    q.index += 1;
+    saveWaSendQueue(q);
+    if (section === 'whatsapp') renderWhatsApp();
+  };
+  const skip = $('#waQueueSkip');
+  if (skip) skip.addEventListener('click', () => advance('skipped'));
+  const next = $('#waQueueNext');
+  if (next) next.addEventListener('click', () => advance('skipped'));
+  const stop = $('#waQueueStop');
+  if (stop) stop.addEventListener('click', () => { saveWaSendQueue(null); renderWhatsApp(); });
+  const openWrap = $('#waQueueOpenWrap');
+  if (openWrap) {
+    const anchor = openWrap.querySelector('a[data-wa-student]');
+    if (anchor) anchor.addEventListener('click', () => {
+      // WhatsApp khul raha hai (naya tab/app); peeche page par Next ready.
+      setTimeout(() => advance('opened'), 50);
+    });
+  }
+}
 function renderWhatsApp() {
   if (!whatsappState && !whatsappLoading) {
     $('#dashboardContent').innerHTML = `<h2>💬 WhatsApp Reminders</h2>
@@ -2500,6 +2679,8 @@ function renderWhatsApp() {
       <p class="wa-centre-summary"><strong>Aaj: ${todayList.length}</strong> · Aane wale: ${nextList.length} · Check karo: ${checkList.length} · Fees due students: ${reminders.length}</p>
       <p class="muted">Button dabane se sirf WhatsApp <strong>khulta</strong> hai — "WhatsApp khola" ka time yahan dikh jayega taaki duplicate na bhejo. Bhejna Send dabane se hi hoga.</p>
     </div>
+
+    ${waSendQueueHtml()}
 
     <div class="card"><h3>📅 Aaj reminder bhejna hai (${todayList.length})</h3>
       ${todayList.length ? '<p class="muted">In students ko aaj reminder bhejna hai — ek-ek karke green button dabao, message ready milega, Send dabao.</p>' : ''}
@@ -2665,6 +2846,7 @@ function renderWhatsApp() {
       if (section === 'whatsapp') renderWhatsApp();
     }
   }));
+  bindWaSendQueue();
 }
 
 /* ---------- finance ---------- */

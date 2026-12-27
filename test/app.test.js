@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createApp } = require('../src/app');
 const { MemoryAdapter } = require('../src/db');
 const {
-  computeFeeReminders, sanitiseWorkspace, whatsappScheduleDates,
+  computeFeeReminders, sanitiseWorkspace, whatsappScheduleDates, applyMonthlyFeeCycle,
   buildWhatsappQueue, normalizeWhatsappPhone,
 } = require('../src/workspace');
 
@@ -122,6 +122,7 @@ test('workspace persistence + student ID assignment + attendance', async () => {
   ws.students.push({
     name: 'Rahul Kumar', gender: 'boy', phone: '9812345678', email: '', seat: 5, shift: 'Morning',
     fee: 1000, paidAmount: 600, dueDate: '2020-01-01', joinedDate: '2026-12-01',
+    feeCycleMonth: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).slice(0, 7),
   });
   ws.students.push({
     name: 'Priya Singh', gender: 'girl', phone: '9812345679', email: '', seat: 6, shift: 'Full-Day',
@@ -655,6 +656,7 @@ test('v2 expanded workspace + analytics from real data', async () => {
       {
         name: 'Delta Boy', gender: 'boy', phone: '9822222222', seat: 1, shift: 'Morning',
         fee: 1000, paidAmount: 400, dueDate: '2020-01-01', admissionDate: todayStr,
+        feeCycleMonth: todayStr.slice(0, 7),
         dob: '2005-05-05', address: 'Hostel A', emergencyContact: 'Parent 9833333333',
         securityDeposit: 500, whatsappConsent: true,
       },
@@ -1513,4 +1515,61 @@ test('frontend: phone graphs tap-detail + seat search/sticky easy', () => {
   assert.match(css, /\.seat-sticky\{position:sticky/);
   assert.match(css, /\.seat-search input\{[^}]*min-height:54px/);
   assert.match(css, /@media\(max-width:860px\)[\s\S]*\.seat-grid\{grid-template-columns:repeat\(3/);
+});
+
+test('monthly fee cycle: 1st rollover, purani pending + advance, no duplicate', () => {
+  const ws = sanitiseWorkspace({
+    settings: { feeCycle: { enabled: true, dueDay: 1 } },
+    students: [
+      { name: 'Partial', gender: 'boy', phone: '9811111111', fee: 500, paidAmount: 200, feeCycleMonth: '2026-12', dueDate: '2026-12-01', whatsappConsent: true, history: [{ text: 'Payment 200' }] },
+      { name: 'Advance', gender: 'girl', phone: '9822222222', fee: 500, paidAmount: 700, feeCycleMonth: '2026-12', dueDate: '2026-12-01', whatsappConsent: true },
+      { name: 'Paid', gender: 'boy', phone: '9833333333', fee: 600, paidAmount: 600, feeCycleMonth: '2026-12', dueDate: '2026-12-01', whatsappConsent: true },
+      { name: 'Inactive', gender: 'girl', phone: '9844444444', fee: 500, paidAmount: 0, feeCycleMonth: '2026-12', dueDate: '2026-12-01', membershipStatus: 'inactive' },
+    ],
+    payments: [{ studentId: 'STU-001', amount: 200, method: 'Cash', date: '2026-12-05', type: 'fee' }],
+  }, {});
+  // Due date se pehle (dueDay 5 rakho to) rollover nahi; yahan dueDay 1 hai.
+  const r = applyMonthlyFeeCycle(ws, '2027-01-01');
+  assert.equal(r.count, 3);
+  const [partial, advance, paid, inactive] = ws.students;
+  assert.equal(partial.pendingDue, 300); // purani pending
+  assert.equal(partial.paidAmount, 0);
+  assert.equal(partial.feeCycleMonth, '2027-01');
+  assert.equal(partial.dueDate, '2027-01-01');
+  assert.ok(partial.history.some((h) => /Payment 200/.test(h.text)), 'history preserved');
+  assert.ok(partial.history.some((h) => /purani pending 300/.test(h.text)));
+  assert.equal(advance.pendingDue, 0);
+  assert.equal(advance.paidAmount, 200); // advance adjust, due 300 bacha
+  assert.equal(paid.pendingDue, 0);
+  assert.equal(paid.paidAmount, 0);
+  assert.equal(inactive.pendingDue, 0); // band student par nayi fees nahi
+  assert.equal(ws.payments.length, 1); // payment history safe
+  const reminders = computeFeeReminders(ws, '2027-01-01');
+  assert.equal(reminders.find((x) => x.name === 'Partial').dueAmount, 800); // 500+300
+  assert.equal(reminders.find((x) => x.name === 'Advance').dueAmount, 300);
+  assert.equal(reminders.find((x) => x.name === 'Paid').dueAmount, 600);
+  // Dobara chalane par duplicate nahi.
+  const again = applyMonthlyFeeCycle(ws, '2027-01-15');
+  assert.equal(again.count, 0);
+  assert.equal(ws.students[0].pendingDue, 300);
+  // Due day configurable: 5 tarikh set ho to 3 tarikh ko rollover nahi.
+  const ws2 = sanitiseWorkspace({
+    settings: { feeCycle: { enabled: true, dueDay: 5 } },
+    students: [{ name: 'Late', fee: 500, paidAmount: 500, feeCycleMonth: '2026-12', dueDate: '2026-12-05' }],
+  }, {});
+  assert.equal(applyMonthlyFeeCycle(ws2, '2027-01-03').count, 0);
+  assert.equal(applyMonthlyFeeCycle(ws2, '2027-01-03', { force: true }).count, 1); // bulk button
+  assert.equal(ws2.students[0].dueDate, '2027-01-05');
+});
+
+test('frontend: bulk pending button + sabko whatsapp sequential queue honest', () => {
+  const fs = require('node:fs');
+  const js = fs.readFileSync(require('node:path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  assert.match(js, /Is Mahine Ki Fees Pending Karo/);
+  assert.match(js, /openBulkPendingModal/);
+  assert.match(js, /Sabko WhatsApp Bhejo/);
+  assert.match(js, /ek tap se sabko automatic nahi jata/);
+  assert.match(js, /waQueueSkip/);
+  assert.match(js, /loa-wa-send-queue/); // resume progress
+  assert.doesNotMatch(js, /WhatsApp Business/);
 });
