@@ -1489,3 +1489,28 @@ test('pwa: manifest, service worker, icons and install UI', async () => {
   assert.match(home.headers.get('content-security-policy'), /manifest-src 'self'/);
   assert.match(home.headers.get('content-security-policy'), /worker-src 'self'/);
 });
+
+test('frontend: phone graphs tap-detail + seat search/sticky easy', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pub = path.join(__dirname, '..', 'public');
+  const js = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(pub, 'styles.css'), 'utf8');
+  // Graphs: bade readable, bar tap detail, Hinglish labels, munafa graph
+  assert.match(js, /data-chart-detail/, 'bar tap detail');
+  assert.match(js, /chart-detail/, 'detail panel chart ke neeche');
+  assert.match(js, /Bar par tap karo/);
+  assert.match(js, /Aamdani.*Kharcha|Munafa \(Profit\)/);
+  assert.match(js, /compactMoney/, 'chhota paisa label phone par');
+  assert.match(js, /viewBox="0 0 \$\{W\} \$\{H\}"/);
+  assert.match(css, /\.chart-detail\.show/);
+  assert.match(css, /\.chart-point/);
+  // Seats: search + sticky legend/filter + bade tiles, naam/number same
+  assert.match(js, /id="seatSearch"/, 'seat/student search');
+  assert.match(js, /Seat ya student dhundo/);
+  assert.match(js, /seat-sticky/, 'sticky legend/filter card');
+  assert.match(js, /seat-outside-label/, 'bahar naam+number same');
+  assert.match(css, /\.seat-sticky\{position:sticky/);
+  assert.match(css, /\.seat-search input\{[^}]*min-height:54px/);
+  assert.match(css, /@media\(max-width:860px\)[\s\S]*\.seat-grid\{grid-template-columns:repeat\(3/);
+});

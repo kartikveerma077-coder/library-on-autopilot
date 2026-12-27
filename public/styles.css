@@ -986,3 +986,47 @@ button:active,.small-btn:active,.chip:active,.action-tile:active,.summary-tile:a
 @media(max-width:860px){.install-banner{bottom:calc(84px + env(safe-area-inset-bottom))}}
 @media(max-width:430px){.install-text span{display:none}.install-cta{padding:.65rem .8rem}}
 @media (prefers-reduced-motion:reduce){.install-banner{animation:none}}
+
+/* ===== Phone graphs + seats easy (scoped) ===== */
+.chart-card{overflow:hidden}
+.chart-wrap{max-width:100%;min-width:0}
+.chart{width:100%;height:auto;display:block}
+.chart text{fill:var(--muted);font-size:13px;font-weight:700}
+.chart .chart-value{fill:var(--text);font-size:13px;font-weight:900}
+.chart .chart-label{font-size:12.5px}
+.chart .chart-legend{fill:var(--text);font-size:14px;font-weight:900}
+.chart .chart-grid{stroke:var(--line);stroke-width:1;stroke-dasharray:4 5;opacity:.75}
+.chart .axis{stroke:var(--line);stroke-width:2}
+.chart-point{cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent}
+.chart-point .chart-bar{transition:opacity .15s ease,filter .15s ease}
+.chart-point:hover .chart-bar,.chart-point:focus-visible .chart-bar,.chart-point.selected .chart-bar{filter:brightness(1.12) saturate(1.15)}
+.chart-point:focus-visible .chart-hit{stroke:var(--secondary);stroke-width:2;fill:rgba(6,182,212,.08)}
+.chart-detail{margin-top:.45rem;padding:.65rem .8rem;border-radius:.9rem;background:var(--surface2);
+  border:1px dashed var(--line);font-weight:800;font-size:.95rem;line-height:1.35;overflow-wrap:anywhere;
+  transition:background .15s ease,border-color .15s ease}
+.chart-detail.show{background:rgba(22,163,74,.12);border:1px solid rgba(22,163,74,.45)}
+.chart-subtitle{margin:1rem 0 .2rem;font-size:1rem}
+.seat-sticky{position:sticky;top:.5rem;z-index:20;box-shadow:0 14px 34px rgba(15,23,42,.16)}
+.seat-search{display:grid;gap:.35rem;margin:.7rem 0 .2rem;font-weight:900}
+.seat-search input{width:100%;min-height:54px;font-size:16px;border-radius:1rem;padding:.75rem .95rem}
+.seat-grid .seat{min-height:138px}
+@media(max-width:860px){
+  .chart text{font-size:14px}.chart .chart-value{font-size:14px}.chart .chart-label{font-size:13.5px}
+  .seat-sticky{top:.35rem;padding:.85rem .8rem}
+  .seat-sticky .chip-row{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.25rem;scrollbar-width:none}
+  .seat-sticky .chip-row::-webkit-scrollbar{display:none}
+  .seat-sticky .chip{flex:0 0 auto;min-height:48px}
+  .seat-sticky .seat-legend{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.25rem;scrollbar-width:none}
+  .seat-sticky .seat-legend::-webkit-scrollbar{display:none}
+  .seat-sticky .seat-legend .badge{flex:0 0 auto}
+  .seat-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem}
+  .seat-grid .seat{min-height:132px}
+  .seat .seat-tile-no{font-size:1.8rem}
+  .seat .seat-tile-name{font-size:.84rem}
+  .seat-outside-label{font-size:.82rem;padding:.45rem .35rem}
+}
+@media(max-width:380px){
+  .seat-grid{gap:.5rem}.seat-grid .seat{min-height:124px}
+  .seat .seat-tile-no{font-size:1.55rem}
+}
+@media(prefers-reduced-motion:reduce){.chart-point .chart-bar{transition:none}}

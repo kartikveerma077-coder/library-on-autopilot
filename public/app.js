@@ -50,6 +50,7 @@ let section = 'overview';
 let seatShift = 'Full-Day';
 let seatFloorFilter = '';
 let seatSectionFilter = '';
+let seatSearch = '';
 let studentSearch = '';
 let studentStatusFilter = '';
 let studentShiftFilter = '';
@@ -134,7 +135,7 @@ function showAuthOk(msg) { const el = $('#authOk'); el.textContent = msg || ''; 
 function resetUiState() {
   section = 'overview'; studentSearch = ''; studentStatusFilter = '';
   studentShiftFilter = ''; studentGenderFilter = ''; studentFeeFilter = '';
-  seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = '';
+  seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = ''; seatSearch = '';
   selectedConversationId = null; workspace = null; account = null;
   document.documentElement.removeAttribute('style');
   document.body.classList.remove('mobile-menu-open');
@@ -572,44 +573,98 @@ function addHistory(student, text) {
   student.history.push({ date: new Date().toISOString(), text });
 }
 
-/* ---------- inline SVG charts ---------- */
+/* ---------- inline SVG charts (phone par bade, tap detail) ---------- */
+const compactMoney = (v) => {
+  const n = num(v); const a = Math.abs(n); const sign = n < 0 ? '-' : '';
+  if (a >= 100000) return `${sign}${cur()}${(a / 100000).toFixed(a >= 1000000 ? 0 : 1).replace(/\.0$/, '')}L`;
+  if (a >= 1000) return `${sign}${cur()}${(a / 1000).toFixed(a >= 10000 ? 0 : 1).replace(/\.0$/, '')}k`;
+  return money(n);
+};
+const chartLabel = (label) => {
+  const m = String(label || '').match(/^(\d{4})-(\d{2})$/);
+  if (m) return ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(m[2]) - 1] + " '" + m[1].slice(2);
+  return String(label || '');
+};
+const chartWrap = (svg, hint) => `<div class="chart-wrap">${svg}
+  <div class="chart-detail" role="status" aria-live="polite">${esc(hint || '👆 Bar par tap karo, detail yahi dikhegi')}</div></div>`;
 function barChart(series, opts = {}) {
   const data = (series || []).filter((d) => d && d.label !== undefined);
-  if (!data.length) return '<p class="muted">No data yet for this chart.</p>';
-  const W = 720; const H = 240; const padL = 46; const padB = 34; const padT = 14;
-  const max = Math.max(1, ...data.map((d) => Math.abs(num(d.value))));
-  const bw = (W - padL - 10) / data.length;
+  if (!data.length) return '<p class="muted">Abhi is graph ke liye data nahi hai.</p>';
+  const W = 440; const H = 268; const padL = 8; const padR = 8; const padB = 42; const padT = 34;
+  const max = Math.max(1, ...data.map((d) => num(d.value)));
+  const min = Math.min(0, ...data.map((d) => num(d.value)));
+  const range = Math.max(1, max - min);
+  const plotH = H - padB - padT;
+  const zeroY = padT + (max / range) * plotH;
+  const bw = (W - padL - padR) / data.length;
+  const grid = [0, .5, 1].map((f) => {
+    const y = padT + f * plotH;
+    return `<line class="chart-grid" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"/>`;
+  }).join('');
   const bars = data.map((d, i) => {
     const v = num(d.value);
-    const h = Math.max(2, (Math.abs(v) / max) * (H - padB - padT));
-    const x = padL + i * bw + bw * 0.18;
-    const y = H - padB - h;
-    return `<rect class="chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.64).toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${esc(d.color || '#2563eb')}"><title>${esc(d.label)}: ${esc(opts.money ? money(v) : v)}</title></rect>
-      <text x="${(x + bw * 0.32).toFixed(1)}" y="${H - padB + 16}" text-anchor="middle">${esc(String(d.label).slice(0, 10))}</text>
-      <text x="${(x + bw * 0.32).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle">${esc(opts.money ? money(v) : v)}</text>`;
+    const h = Math.max(3, (Math.abs(v) / range) * plotH);
+    const x = padL + i * bw + bw * 0.16;
+    const y = v >= 0 ? zeroY - h : zeroY;
+    const shown = opts.money ? compactMoney(v) : v;
+    const detail = `${chartLabel(d.label)}: ${opts.money ? money(v) : v}`;
+    const labelY = v >= 0 ? y - 7 : y + h + 17;
+    return `<g class="chart-point" tabindex="0" role="button" data-chart-detail="${esc(detail)}" aria-label="${esc(detail)}">
+      <rect class="chart-hit" x="${(padL + i * bw).toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="transparent"/>
+      <rect class="chart-bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.68).toFixed(1)}" height="${h.toFixed(1)}" rx="7" fill="${esc(d.color || '#2563eb')}"><title>${esc(detail)}</title></rect>
+      <text class="chart-value" x="${(x + bw * 0.34).toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle">${esc(shown)}</text>
+      <text class="chart-label" x="${(padL + i * bw + bw / 2).toFixed(1)}" y="${H - 14}" text-anchor="middle">${esc(chartLabel(d.label).slice(0, 12))}</text></g>`;
   }).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.title || 'Bar chart')}">
-    <line class="axis" x1="${padL}" y1="${H - padB}" x2="${W - 6}" y2="${H - padB}"/>${bars}</svg>`;
+  return chartWrap(`<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(opts.title || 'Graph')}">
+    ${grid}<line class="axis" x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}"/>${bars}</svg>`);
 }
 function groupedBarChart(labels, seriesA, seriesB, nameA, nameB) {
-  const data = labels.map((label, i) => ({ label, a: num(seriesA[i]), b: num(seriesB[i]) }));
-  if (!data.length) return '<p class="muted">No data yet for this chart.</p>';
-  const W = 720; const H = 250; const padL = 46; const padB = 40; const padT = 26;
+  const all = labels.map((label, i) => ({ label, a: num(seriesA[i]), b: num(seriesB[i]) }));
+  const data = all.length > 6 ? all.slice(-6) : all; // phone par last 6 mahine saaf dikhen
+  if (!data.length) return '<p class="muted">Abhi is graph ke liye data nahi hai.</p>';
+  const W = 440; const H = 282; const padL = 8; const padR = 8; const padB = 42; const padT = 48;
   const max = Math.max(1, ...data.flatMap((d) => [d.a, d.b]));
-  const bw = (W - padL - 10) / data.length;
+  const plotH = H - padB - padT;
+  const bw = (W - padL - padR) / data.length;
+  const grid = [0, .5, 1].map((f) => {
+    const y = padT + f * plotH;
+    return `<line class="chart-grid" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"/>`;
+  }).join('');
   const bars = data.map((d, i) => {
     const x = padL + i * bw;
-    const ha = Math.max(2, (d.a / max) * (H - padB - padT));
-    const hb = Math.max(2, (d.b / max) * (H - padB - padT));
-    return `<rect class="chart-bar" x="${(x + bw * 0.12).toFixed(1)}" y="${(H - padB - ha).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${ha.toFixed(1)}" rx="3" fill="#16a34a"><title>${esc(d.label)} ${esc(nameA)}: ${money(d.a)}</title></rect>
-      <rect class="chart-bar" x="${(x + bw * 0.52).toFixed(1)}" y="${(H - padB - hb).toFixed(1)}" width="${(bw * 0.34).toFixed(1)}" height="${hb.toFixed(1)}" rx="3" fill="#dc2626"><title>${esc(d.label)} ${esc(nameB)}: ${money(d.b)}</title></rect>
-      <text x="${(x + bw / 2).toFixed(1)}" y="${H - padB + 16}" text-anchor="middle">${esc(String(d.label).slice(0, 9))}</text>`;
+    const ha = Math.max(3, (d.a / max) * plotH);
+    const hb = Math.max(3, (d.b / max) * plotH);
+    const profit = d.a - d.b;
+    const detail = `${chartLabel(d.label)} · ${nameA} ${money(d.a)} · ${nameB} ${money(d.b)} · Munafa ${money(profit)}`;
+    return `<g class="chart-point" tabindex="0" role="button" data-chart-detail="${esc(detail)}" aria-label="${esc(detail)}">
+      <rect class="chart-hit" x="${x.toFixed(1)}" y="${padT}" width="${bw.toFixed(1)}" height="${plotH}" fill="transparent"/>
+      <rect class="chart-bar" x="${(x + bw * 0.10).toFixed(1)}" y="${(H - padB - ha).toFixed(1)}" width="${(bw * 0.36).toFixed(1)}" height="${ha.toFixed(1)}" rx="6" fill="#16a34a"><title>${esc(detail)}</title></rect>
+      <rect class="chart-bar" x="${(x + bw * 0.54).toFixed(1)}" y="${(H - padB - hb).toFixed(1)}" width="${(bw * 0.36).toFixed(1)}" height="${hb.toFixed(1)}" rx="6" fill="#dc2626"><title>${esc(detail)}</title></rect>
+      <text class="chart-value" x="${(x + bw * 0.28).toFixed(1)}" y="${(H - padB - ha - 6).toFixed(1)}" text-anchor="middle">${esc(compactMoney(d.a))}</text>
+      <text class="chart-value" x="${(x + bw * 0.72).toFixed(1)}" y="${(H - padB - hb - 6).toFixed(1)}" text-anchor="middle">${esc(compactMoney(d.b))}</text>
+      <text class="chart-label" x="${(x + bw / 2).toFixed(1)}" y="${H - 14}" text-anchor="middle">${esc(chartLabel(d.label).slice(0, 10))}</text></g>`;
   }).join('');
-  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(nameA)} versus ${esc(nameB)} chart">
-    <rect x="${padL}" y="4" width="12" height="12" fill="#16a34a"/><text x="${padL + 17}" y="15">${esc(nameA)}</text>
-    <rect x="${padL + 150}" y="4" width="12" height="12" fill="#dc2626"/><text x="${padL + 167}" y="15">${esc(nameB)}</text>
-    <line class="axis" x1="${padL}" y1="${H - padB}" x2="${W - 6}" y2="${H - padB}"/>${bars}</svg>`;
+  return chartWrap(`<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(nameA)} aur ${esc(nameB)} graph">
+    <rect x="${padL}" y="8" width="15" height="15" rx="4" fill="#16a34a"/><text class="chart-legend" x="${padL + 21}" y="21">${esc(nameA)}</text>
+    <rect x="${padL + 150}" y="8" width="15" height="15" rx="4" fill="#dc2626"/><text class="chart-legend" x="${padL + 171}" y="21">${esc(nameB)}</text>
+    ${grid}<line class="axis" x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}"/>${bars}</svg>`,
+    '👆 Mahine par tap karo — aamdani, kharcha aur munafa dikhega');
 }
+/* Chart tap detail: bar dabate hi neeche detail, koi popup nahi */
+document.addEventListener('click', (e) => {
+  const point = e.target.closest && e.target.closest('[data-chart-detail]');
+  if (!point) return;
+  const wrap = point.closest('.chart-wrap');
+  const box = wrap && wrap.querySelector('.chart-detail');
+  if (box) { box.textContent = '📌 ' + point.dataset.chartDetail; box.classList.add('show'); }
+  $$('.chart-point.selected').forEach((el) => el.classList.remove('selected'));
+  point.classList.add('selected');
+});
+document.addEventListener('keydown', (e) => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-chart-detail]')) {
+    e.preventDefault(); e.target.dispatchEvent(new Event('click', { bubbles: true }));
+  }
+});
 function monthKeys(count) {
   const out = [];
   const d = new Date();
@@ -1245,17 +1300,17 @@ function renderOverview() {
       ${kpiCard('Present Today', `${presentToday}/${k.activeStudents}`)}
       ${kpiCard('Unread Chat', unreadChatCount())}
     </div>
-    <div class="card"><h3>Occupancy</h3>
+    <div class="card chart-card"><h3>🪑 Seats Kitni Bhari Hain?</h3>
       <div class="progress" role="progressbar" aria-valuenow="${k.occupancyPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Seat occupancy">
         <div id="occupancyBar"></div></div>
       <p>${legendHtml()}</p>
       ${barChart([
-        { label: '♂ Boy (Red)', value: seatCounts.boy, color: c.male },
-        { label: '♀ Girl (Blue)', value: seatCounts.girl, color: c.female },
-        { label: '✓ Available', value: seatCounts.available, color: c.available },
+        { label: '♂ Boy', value: seatCounts.boy, color: c.male },
+        { label: '♀ Girl', value: seatCounts.girl, color: c.female },
+        { label: '✓ Khaali', value: seatCounts.available, color: c.available },
         { label: '◐ Reserved', value: seatCounts.reserved, color: c.reserved },
-        { label: '✕ Unavailable', value: seatCounts.unavailable, color: c.unavailable },
-      ], { title: 'Seat status chart' })}
+        { label: '✕ Band', value: seatCounts.unavailable, color: c.unavailable },
+      ], { title: 'Seat graph' })}
       <div class="toolbar">
         <button type="button" class="small-btn" data-go="seats">🪑 Open Seat Map</button>
         <button type="button" class="small-btn" data-go="students">🎓 Students</button>
@@ -1263,8 +1318,10 @@ function renderOverview() {
         <button type="button" class="small-btn" data-go="finance">📈 Finance</button>
       </div>
     </div>
-    <div class="card"><h3>Last 6 Months — Income vs Expenses</h3>
-      ${groupedBarChart(monthly.map((m) => m.month), monthly.map((m) => m.income), monthly.map((m) => m.expense), 'Income', 'Expenses')}
+    <div class="card chart-card"><h3>📈 Pichhle 6 Mahine — Aamdani vs Kharcha</h3>
+      ${groupedBarChart(monthly.map((m) => m.month), monthly.map((m) => m.income), monthly.map((m) => m.expense), 'Aamdani', 'Kharcha')}
+      <h4 class="chart-subtitle">💰 Munafa (Profit) har mahine</h4>
+      ${barChart(monthly.map((m) => ({ label: m.month, value: m.profit, color: m.profit >= 0 ? '#16a34a' : '#dc2626' })), { money: true, title: 'Munafa graph' })}
     </div>
     ${reminders.length ? `<div class="card"><h3>🔔 Fee Reminders (${reminders.length}${overdue.length ? ` · ${overdue.length} overdue` : ''})</h3>
       ${tableWrap(`<table><tr><th>Student</th><th>Due</th><th>Due Date</th><th>Action</th></tr>
@@ -1312,9 +1369,17 @@ function renderSeats() {
   const floors = [...new Set([...layout.floors, ...layout.seats.map((s) => s.floor).filter(Boolean)])];
   const sectionsList = [...new Set([...layout.sections, ...layout.seats.map((s) => s.section).filter(Boolean)])];
   const rowsList = [...new Set([...layout.rows, ...layout.seats.map((s) => s.row).filter(Boolean)])];
-  const visible = layout.seats.filter((s) =>
-    (!seatFloorFilter || s.floor === seatFloorFilter) && (!seatSectionFilter || s.section === seatSectionFilter) &&
-    (!seatStatusFilter || seatState(s).key === seatStatusFilter));
+  const seatQ = seatSearch.trim().toLowerCase();
+  const visible = layout.seats.filter((s) => {
+    if (seatFloorFilter && s.floor !== seatFloorFilter) return false;
+    if (seatSectionFilter && s.section !== seatSectionFilter) return false;
+    if (seatStatusFilter && seatState(s).key !== seatStatusFilter) return false;
+    if (!seatQ) return true;
+    const occ = seatState(s).occupant;
+    return [s.label, 'seat ' + s.label, s.floor, s.section, s.row,
+      occ && occ.name, occ && occ.studentId, occ && occ.phone, occ && occ.shift]
+      .filter(Boolean).join(' ').toLowerCase().includes(seatQ);
+  });
   const statusCounts = { '': layout.seats.length };
   layout.seats.forEach((s) => { const k2 = seatState(s).key; statusCounts[k2] = (statusCounts[k2] || 0) + 1; });
   const groups = new Map();
@@ -1363,12 +1428,16 @@ function renderSeats() {
       <button type="button" class="summary-tile due" data-seat-filter="reserved"><strong>◐ ${statusCounts.reserved || 0}</strong><span>Reserved · Yellow</span></button>
       <button type="button" class="summary-tile" data-seat-filter="unavailable"><strong>✕ ${statusCounts.unavailable || 0}</strong><span>Unavailable · Grey</span></button>
     </div>
-    <div class="card seat-control-card">
+    <div class="card seat-control-card seat-sticky">
       <div class="toolbar flush">
         <label>Shift <select id="seatShiftSelect" aria-label="Shift filter">
           ${workspace.shifts.map((sh) => `<option ${sh.name === seatShift ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select></label>
         <span class="muted"><strong>${occupiedCount}/${layout.seats.length}</strong> seats bhari hain (${occupancyPct}%) · <strong>${vacantCount}</strong> khaali · ${visible.length} dikh rahi hain</span>
       </div>
+      <label class="seat-search"><span>🔎 Seat ya student dhundo</span>
+        <input id="seatSearch" type="search" inputmode="search" autocomplete="off"
+          placeholder="Seat number, naam, ID ya mobile likho…" value="${esc(seatSearch)}"
+          aria-label="Seat ya student search karo"></label>
       <div class="progress seat-occupancy" role="progressbar" aria-valuenow="${occupancyPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Seat occupancy">
         <div id="seatOccupancyBar"></div></div>
       <p>${legendHtml()}</p>
@@ -1396,15 +1465,23 @@ function renderSeats() {
     </div>
     ${visible.length ? [...groups.entries()].map(([title, seats]) =>
       `<section class="card seat-group"><h3 class="seat-group-title">🪑 ${esc(title)} <span class="muted">(${seats.length} seats)</span></h3><div class="seat-grid">${seats.map(seatCard).join('')}</div></section>`).join('')
-      : `<div class="card empty-state"><h3>🪑 Is filter mein koi seat nahi</h3><p class="muted">Filter badlo ya nayi seat add karo.</p>
+      : `<div class="card empty-state"><h3>🪑 Kuch nahi mila</h3><p class="muted">Search ya filter badal kar dekho, ya nayi seat add karo.</p>
         <button type="button" class="small-btn" id="clearSeatFilters">Sab seats dikhao</button></div>`}`;
 
   $$('[data-seat-filter]').forEach((b) => b.addEventListener('click', () => { seatStatusFilter = b.dataset.seatFilter; renderSeats(); }));
   const clearSeatBtn = $('#clearSeatFilters');
-  if (clearSeatBtn) clearSeatBtn.addEventListener('click', () => { seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = ''; renderSeats(); });
+  if (clearSeatBtn) clearSeatBtn.addEventListener('click', () => { seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = ''; seatSearch = ''; renderSeats(); });
   const occBar = $('#seatOccupancyBar');
   if (occBar) requestAnimationFrame(() => { occBar.style.width = occupancyPct + '%'; });
   $('#seatShiftSelect').addEventListener('change', (e) => { seatShift = e.target.value; renderSeats(); });
+  const onSeatSearch = debounce(() => {
+    const pos = ($('#seatSearch') || {}).selectionStart;
+    renderSeats();
+    const input = $('#seatSearch');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
+  }, 80);
+  const seatSearchInput = $('#seatSearch');
+  if (seatSearchInput) seatSearchInput.addEventListener('input', (e) => { seatSearch = e.target.value; onSeatSearch(); });
   $$('[data-seat-floor-tab]').forEach((b) => b.addEventListener('click', () => { seatFloorFilter = b.dataset.seatFloorTab; renderSeats(); }));
   $$('[data-seat-section-tab]').forEach((b) => b.addEventListener('click', () => { seatSectionFilter = b.dataset.seatSectionTab; renderSeats(); }));
   $('#addSeatBtn').addEventListener('click', () => {
@@ -2647,20 +2724,22 @@ function renderFinance() {
       ${kpiCard('Cash In', money(f.cashIn))}
       ${kpiCard('Cash Flow', money(f.cashFlow), 'cash in − expenses')}
     </div>
-    <div class="card"><h3>Monthly Income vs Expenses (12 months)</h3>
-      ${groupedBarChart(monthly.map((m) => m.month), monthly.map((m) => m.income), monthly.map((m) => m.expense), 'Income', 'Expenses')}
+    <div class="card chart-card"><h3>📈 Aamdani vs Kharcha — pichhle 6 mahine graph, neeche poori table</h3>
+      ${groupedBarChart(monthly.map((m) => m.month), monthly.map((m) => m.income), monthly.map((m) => m.expense), 'Aamdani', 'Kharcha')}
+      <h4 class="chart-subtitle">💰 Munafa (Profit) har mahine</h4>
+      ${barChart(monthly.slice(-6).map((m) => ({ label: m.month, value: m.profit, color: m.profit >= 0 ? '#16a34a' : '#dc2626' })), { money: true, title: 'Munafa graph' })}
       ${tableWrap(`<table><tr><th>Month</th><th>Income</th><th>Expenses</th><th>Profit</th></tr>
         ${monthly.map((m) => `<tr><td>${esc(m.month)}</td><td>${money(m.income)}</td><td>${money(m.expense)}</td><td>${money(m.profit)}</td></tr>`).join('')}</table>`)}
     </div>
     <div class="card"><h3>Yearly Summary</h3>
-      ${yearly.length ? groupedBarChart(yearly.map((y) => y.year), yearly.map((y) => y.income), yearly.map((y) => y.expense), 'Income', 'Expenses')
+      ${yearly.length ? groupedBarChart(yearly.map((y) => y.year), yearly.map((y) => y.income), yearly.map((y) => y.expense), 'Aamdani', 'Kharcha')
         : '<p class="muted">No yearly data yet.</p>'}
     </div>
     <div class="grid2">
-      <div class="card flush"><h3>Income by Category (${esc(financeMonth)})</h3>
-        ${barChart(categoryTotals(workspace.incomeEntries, financeMonth).map((d) => ({ ...d, color: '#16a34a' })), { money: true, title: 'Income by category' })}</div>
-      <div class="card flush"><h3>Expenses by Category (${esc(financeMonth)})</h3>
-        ${barChart(categoryTotals(workspace.expenses, financeMonth).map((d) => ({ ...d, color: '#dc2626' })), { money: true, title: 'Expenses by category' })}</div>
+      <div class="card flush"><h3>Aamdani kis se aayi (${esc(financeMonth)})</h3>
+        ${barChart(categoryTotals(workspace.incomeEntries, financeMonth).map((d) => ({ ...d, color: '#16a34a' })), { money: true, title: 'Aamdani graph' })}</div>
+      <div class="card flush"><h3>Kharcha kahan hua (${esc(financeMonth)})</h3>
+        ${barChart(categoryTotals(workspace.expenses, financeMonth).map((d) => ({ ...d, color: '#dc2626' })), { money: true, title: 'Kharcha graph' })}</div>
     </div>
     <div class="card"><h3>Income Entries</h3>${entryTable(incomeRows, 'income')}</div>
     <div class="card"><h3>Expense Entries</h3>${entryTable(expenseRows, 'expense')}</div>`;
@@ -3101,7 +3180,7 @@ function renderInsights() {
     <h2>💡 Insights <span class="muted">(from your real data — no demo numbers)</span></h2>
     ${insights.map((text) => `<div class="card insight"><p class="flush">${esc(text)}</p></div>`).join('')}
     <div class="grid2">
-      <div class="card flush"><h3>Students by Shift</h3>${barChart(shiftCounts, { title: 'Students by shift' })}</div>
+      <div class="card flush"><h3>🕐 Shift me kitne students?</h3>${barChart(shiftCounts, { title: 'Shift graph' })}</div>
       <div class="card flush"><h3>Income — Last 6 Months</h3>
         ${barChart(monthly.map((m) => ({ label: m.month, value: m.income, color: '#16a34a' })), { money: true, title: 'Monthly income' })}</div>
     </div>`;
