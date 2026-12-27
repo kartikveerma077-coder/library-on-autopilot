@@ -1,27 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Library On Autopilot">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1d4ed8"/>
-      <stop offset="0.55" stop-color="#0ea5e9"/>
-      <stop offset="1" stop-color="#14b8a6"/>
-    </linearGradient>
-    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#fef3c7"/>
-    </linearGradient>
-  </defs>
-  <!-- Full-bleed background for maskable safe zone -->
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <circle cx="420" cy="82" r="120" fill="#ffffff" opacity="0.14"/>
-  <circle cx="62" cy="448" r="108" fill="#ffffff" opacity="0.12"/>
-  <!-- Open book, kept inside maskable safe area -->
-  <path d="M256 154c-36-29-82-40-132-29v204c50-11 96 0 132 29 36-29 82-40 132-29V125c-50-11-96 0-132 29z" fill="url(#page)"/>
-  <path d="M256 154v204" stroke="#d97706" stroke-width="12" stroke-linecap="round"/>
-  <path d="M150 176c29-4 55 1 79 16M150 218c29-4 55 1 79 16M150 260c29-4 55 1 79 16" fill="none" stroke="#93c5fd" stroke-width="11" stroke-linecap="round"/>
-  <path d="M362 176c-29-4-55 1-79 16M362 218c-29-4-55 1-79 16M362 260c-29-4-55 1-79 16" fill="none" stroke="#93c5fd" stroke-width="11" stroke-linecap="round"/>
-  <path d="M124 125v204c50-11 96 0 132 29 36-29 82-40 132-29V125c-50-11-96 0-132 29-36-29-82-40-132-29z" fill="none" stroke="#f59e0b" stroke-width="9" stroke-linejoin="round"/>
-  <!-- Seat dots: boy red, girl blue, available green -->
-  <circle cx="186" cy="416" r="27" fill="#ef4444" stroke="#ffffff" stroke-width="7"/>
-  <circle cx="256" cy="416" r="27" fill="#3b82f6" stroke="#ffffff" stroke-width="7"/>
-  <circle cx="326" cy="416" r="27" fill="#22c55e" stroke="#ffffff" stroke-width="7"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="HML Library">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2545"/><stop offset=".58" stop-color="#0f766e"/><stop offset="1" stop-color="#123f67"/></linearGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f6d365"/><stop offset="1" stop-color="#c9a227"/></linearGradient></defs>
+<rect width="512" height="512" rx="0" fill="url(#bg)"/><circle cx="425" cy="82" r="120" fill="#ffffff" opacity=".1"/>
+<path d="M256 128c-44-35-100-48-160-35v242c60-13 116 0 160 35 44-35 100-48 160-35V93c-60-13-116 0-160 35z" fill="#fff8e6"/>
+<path d="M256 128v242" stroke="#c9a227" stroke-width="14" stroke-linecap="round"/>
+<text x="256" y="255" text-anchor="middle" font-family="Arial,sans-serif" font-size="82" font-weight="800" fill="#0b2545">HML</text>
+<path d="M150 292h212" stroke="url(#gold)" stroke-width="12" stroke-linecap="round"/>
+<circle cx="176" cy="430" r="29" fill="#ef4444" stroke="#fff" stroke-width="8"/><circle cx="256" cy="430" r="29" fill="#3b82f6" stroke="#fff" stroke-width="8"/><circle cx="336" cy="430" r="29" fill="#22c55e" stroke="#fff" stroke-width="8"/>
 </svg>

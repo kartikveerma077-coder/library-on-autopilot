@@ -830,7 +830,7 @@ test('v2 admin plans, settings, announcement, overview, audit', async () => {
     method: 'PUT', cookie: adminCookie,
     body: {
       settings: {
-        branding: { platformName: 'Library On Autopilot', supportEmail: 'help@example.com' },
+        branding: { platformName: 'HML Library', supportEmail: 'help@example.com' },
         integrations: { razorpay: { enabled: true, accessToken: 'SHOULD-NOT-STORE' } },
       },
     },
@@ -1446,8 +1446,8 @@ test('pwa: manifest, service worker, icons and install UI', async () => {
   assert.equal(manifestRes.status, 200);
   assert.match(manifestRes.headers.get('content-type'), /application\/manifest\+json/);
   const manifest = await manifestRes.json();
-  assert.equal(manifest.name, 'Library On Autopilot');
-  assert.equal(manifest.short_name, 'Library');
+  assert.equal(manifest.name, 'HML Library');
+  assert.equal(manifest.short_name, 'HML');
   assert.equal(manifest.display, 'standalone');
   assert.ok(manifest.start_url);
   assert.ok(manifest.theme_color && manifest.background_color);
@@ -1570,6 +1570,70 @@ test('frontend: bulk pending button + sabko whatsapp sequential queue honest', (
   assert.match(js, /Sabko WhatsApp Bhejo/);
   assert.match(js, /ek tap se sabko automatic nahi jata/);
   assert.match(js, /waQueueSkip/);
-  assert.match(js, /loa-wa-send-queue/); // resume progress
+  assert.match(js, /hml-wa-send-queue/); // resume progress
   assert.doesNotMatch(js, /WhatsApp Business/);
+});
+
+test('HML Library: branches, lockers, enquiries, focus timer, biometric config', async () => {
+  const fs = require('node:fs'); const path = require('node:path');
+  const pub = path.join(__dirname, '..', 'public');
+  const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
+  const js = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
+  assert.match(html, /HML Library/);
+  assert.match(html, /Branches &amp; Lockers/);
+  assert.match(js, /renderBranches/); assert.match(js, /renderEnquiries/); assert.match(js, /renderFocus/);
+  assert.match(js, /Student Banao/); assert.match(js, /data-focus-minutes/);
+  assert.match(js, /Biometric \/ Access Configuration/);
+  assert.match(js, /Configuration only — live/);
+  assert.ok(!html.includes('Library On Autopilot'));
+
+  const signup = await req('/api/auth/signup', { method: 'POST', body: {
+    libraryName: 'HML Test Library', ownerName: 'HML Owner', mobile: '9000000099',
+    email: '', password: 'secret9', confirmPassword: 'secret9',
+  } });
+  assert.equal(signup.status, 201);
+  await db.updateAccountApproval(signup.data.account.id, 'approved');
+  const login = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000099', password: 'secret9' } });
+  assert.equal(login.status, 200);
+  const wsRes = await req('/api/workspace', { cookie: login.cookie });
+  const ws = wsRes.data.workspace;
+  ws.branches = [{ id: 'branch-main', name: 'Main Branch', address: 'Test Road', phone: '9000000099' }];
+  ws.students = [{
+    name: 'Focus Student', gender: 'girl', phone: '9876501234', branch: 'Main Branch',
+    shift: 'Morning', fee: 1000, paidAmount: 1000, whatsappConsent: true,
+  }];
+  ws.lockers = [
+    { id: 'locker-1', label: 'L-01', branch: 'Main Branch', status: 'assigned', studentId: 'STU-001', assignedDate: '2026-12-27' },
+    { id: 'locker-2', label: 'L-02', branch: 'Main Branch', status: 'available' },
+    { id: 'locker-3', label: 'L-03', branch: 'Main Branch', status: 'assigned', studentId: 'STU-999' },
+  ];
+  ws.enquiries = [{
+    id: 'enq-1', name: 'New Enquiry', mobile: '9876509999', source: 'WhatsApp',
+    interestedShift: 'Evening', branch: 'Main Branch', followUpDate: '2026-12-28', status: 'new',
+  }];
+  ws.focusSessions = [{ id: 'focus-1', studentId: 'STU-001', plannedMinutes: 25, minutes: 25, date: '2026-12-27', completed: true }];
+  ws.integrationSettings.biometric = { enabled: true, provider: 'Test Vendor', deviceName: 'Gate Device', branch: 'Main Branch' };
+  const saved = await req('/api/workspace', { method: 'PUT', cookie: login.cookie, body: { workspace: ws } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.workspace.students[0].branch, 'Main Branch');
+  assert.equal(saved.data.workspace.lockers[0].status, 'assigned');
+  assert.equal(saved.data.workspace.lockers[2].status, 'available', 'invalid locker assignment released');
+  assert.equal(saved.data.workspace.enquiries[0].source, 'WhatsApp');
+  assert.equal(saved.data.workspace.focusSessions[0].minutes, 25);
+  assert.equal(saved.data.workspace.integrationSettings.biometric.provider, 'Test Vendor');
+
+  const studentLogin = await req('/api/student/signin', { method: 'POST', body: {
+    libraryId: signup.data.account.id, studentId: 'STU-001', mobile: '9876501234',
+  } });
+  assert.equal(studentLogin.status, 200);
+  const me = await req('/api/student/me', { cookie: studentLogin.cookie });
+  assert.equal(me.data.student.branch, 'Main Branch');
+  assert.equal(me.data.locker.label, 'L-01');
+  assert.equal(me.data.focusSessions.length, 1);
+  const focus = await req('/api/student/focus-session', {
+    method: 'POST', cookie: studentLogin.cookie,
+    body: { plannedMinutes: 50, minutes: 50, completed: true },
+  });
+  assert.equal(focus.status, 201);
+  assert.equal(focus.data.focusSessions.length, 2);
 });

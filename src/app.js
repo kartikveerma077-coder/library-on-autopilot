@@ -171,7 +171,7 @@ function createApp({ db, env = process.env } = {}) {
   function defaultPlatformSettings() {
     return {
       branding: {
-        platformName: 'Library On Autopilot', logoUrl: '',
+        platformName: 'HML Library', logoUrl: '',
         primaryColor: '#4f46e5', secondaryColor: '#0ea5e9',
         supportEmail: '', supportPhone: '',
       },
@@ -342,6 +342,11 @@ function createApp({ db, env = process.env } = {}) {
     const notifIds = new Set((clean.notifications || []).map((n) => n.id));
     for (const old of existing.notifications || []) {
       if (!notifIds.has(old.id)) clean.notifications.push(old);
+    }
+    // Student-saved focus sessions survive a stale owner tab.
+    const focusIds = new Set((clean.focusSessions || []).map((f) => f.id));
+    for (const old of existing.focusSessions || []) {
+      if (!focusIds.has(old.id)) clean.focusSessions.push(old);
     }
     return clean;
   }
@@ -634,8 +639,8 @@ function createApp({ db, env = process.env } = {}) {
       const amount = fee.monthlyFee;
       const custom = typeof body.message === 'string' ? body.message.trim().slice(0, 1000) : '';
       const message = custom || (amount > 0
-        ? `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ki monthly fee ₹${amount} (${month}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`
-        : `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ke baare mein admin ka message hai. — Admin, Library On Autopilot`);
+        ? `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ki monthly fee ₹${amount} (${month}) due hai. Kripya jald jama kar dein. — Admin, HML Library`
+        : `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ke baare mein admin ka message hai. — Admin, HML Library`);
       const notification = await db.createNotification({
         id: newId(), accountId, message, month, amount: amount || null,
         type: 'fee-reminder', title: 'Monthly fee reminder',
@@ -796,6 +801,11 @@ function createApp({ db, env = process.env } = {}) {
       }));
     const conversations = (data.conversations || [])
       .filter((c) => c.studentId === student.studentId);
+    const locker = (data.lockers || []).find(
+      (l) => l.status === 'assigned' && l.studentId === student.studentId) || null;
+    const focusSessions = (data.focusSessions || [])
+      .filter((f) => f.studentId === student.studentId)
+      .sort((a, b) => String(b.endedAt || b.date).localeCompare(String(a.endedAt || a.date)));
     // Only this student's own data leaves the server.
     return sendJson(res, 200, {
       libraryName: settings.libraryName || account.libraryName,
@@ -824,7 +834,10 @@ function createApp({ db, env = process.env } = {}) {
         dueDate: student.dueDate, joinedDate: student.joinedDate,
         admissionDate: student.admissionDate || student.joinedDate,
         membershipStatus: student.membershipStatus || 'active',
+        branch: student.branch || '',
       },
+      locker: locker ? { label: locker.label, branch: locker.branch || '' } : null,
+      focusSessions,
       paymentStatus: {
         status: dueAmount <= 0 ? 'paid' : (reminder ? reminder.status : 'due'),
         dueAmount,
@@ -884,6 +897,33 @@ function createApp({ db, env = process.env } = {}) {
     const saved = await db.saveWorkspace(account.id, data);
     const savedConversation = saved.data.conversations.find((c) => c.id === conversation.id);
     return sendJson(res, 201, { ok: true, conversation: savedConversation });
+  }
+
+  async function handleStudentFocusSession(req, res) {
+    const ctx = await requireStudent(req, res);
+    if (!ctx) return;
+    const { account, workspace, student } = ctx;
+    const body = await readBody(req);
+    const minutes = Math.round(Number(body.minutes) * 10) / 10;
+    const plannedMinutes = Math.round(Number(body.plannedMinutes));
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 600
+      || !Number.isFinite(plannedMinutes) || plannedMinutes < 1 || plannedMinutes > 600) {
+      return fail(res, 400, 'Focus session minutes sahi dalo (1–600).');
+    }
+    const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
+    const now = new Date().toISOString();
+    const session = {
+      id: newId(), studentId: student.studentId, plannedMinutes, minutes,
+      date: now.slice(0, 10), startedAt: typeof body.startedAt === 'string' ? body.startedAt.slice(0, 40) : '',
+      endedAt: now, completed: Boolean(body.completed),
+    };
+    data.focusSessions.push(session);
+    const saved = await db.saveWorkspace(account.id, data);
+    return sendJson(res, 201, {
+      ok: true,
+      session: saved.data.focusSessions.find((f) => f.id === session.id),
+      focusSessions: saved.data.focusSessions.filter((f) => f.studentId === student.studentId),
+    });
   }
 
   /* ---------------- Admin: overview / settings / plans / MFA ---------------- */
@@ -1070,7 +1110,7 @@ function createApp({ db, env = process.env } = {}) {
       return sendJson(res, 200, {
         ok: true, secret,
         otpauthUri: otpauthUri({ secret, account: 'admin' }),
-        issuer: 'Library On Autopilot',
+        issuer: 'HML Library',
       });
     }
     if (action === 'verify') {
@@ -1433,7 +1473,7 @@ function createApp({ db, env = process.env } = {}) {
         body: JSON.stringify({
           from: env.EMAIL_FROM.trim(),
           to: [email],
-          subject: 'Reset your Library On Autopilot password',
+          subject: 'Reset your HML Library password',
           text: `Namaste ${account.ownerName},\n\nReset your password for "${account.libraryName}" using this link (valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
         }),
       });
@@ -1477,7 +1517,7 @@ function createApp({ db, env = process.env } = {}) {
       const pathname = url.pathname;
 
       if (pathname === '/health' && req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, service: 'library-on-autopilot', time: new Date().toISOString() });
+        return sendJson(res, 200, { ok: true, service: 'hml-library', time: new Date().toISOString() });
       }
 
       if (pathname.startsWith('/api/')) {
@@ -1571,6 +1611,7 @@ function createApp({ db, env = process.env } = {}) {
         }
         if (pathname === '/api/student/signin' && req.method === 'POST') return await handleStudentSignin(req, res);
         if (pathname === '/api/student/me' && req.method === 'GET') return await handleStudentMe(req, res);
+        if (pathname === '/api/student/focus-session' && req.method === 'POST') return await handleStudentFocusSession(req, res);
         if (pathname === '/api/student/signout' && req.method === 'POST') {
           const token = parseCookies(req)[STUDENT_COOKIE];
           if (token) await db.deleteStudentSession(hashToken(token));

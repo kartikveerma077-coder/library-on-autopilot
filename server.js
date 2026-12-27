@@ -9,7 +9,7 @@ async function main() {
   const server = createApp({ db });
   server.listen(port, () => {
     const mode = process.env.DATABASE_URL ? 'Postgres' : 'local file (dev only)';
-    console.log(`Library On Autopilot listening on port ${port} [storage: ${mode}]`);
+    console.log(`HML Library listening on port ${port} [storage: ${mode}]`);
   });
 }
 

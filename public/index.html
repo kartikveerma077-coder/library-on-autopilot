@@ -4,17 +4,17 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#1d4ed8">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#0b2545">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1220">
-<title>Library On Autopilot — Study Library SaaS Dashboard</title>
-<meta name="description" content="Library On Autopilot — study library seat map, fees, finance, attendance and student portal.">
-<meta property="og:title" content="Library On Autopilot">
+<title>HML Library — Study Library SaaS Dashboard</title>
+<meta name="description" content="HML Library — study library seat map, fees, finance, attendance and student portal.">
+<meta property="og:title" content="HML Library">
 <meta property="og:description" content="Study library management: live seat map, fees, finance, attendance and student portal.">
 <meta property="og:type" content="website">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="Library">
+<meta name="apple-mobile-web-app-title" content="HML">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
 <link rel="apple-touch-icon" href="/icons/icon.svg">
@@ -50,12 +50,12 @@
     </div>
     <div class="brand">
       <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#06b6d4" stroke-width="3.5"/></svg>
+        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#c9a227" stroke-width="3.5"/></svg>
       </div>
-      <h1>Library On Autopilot</h1>
-      <p class="subtitle">Premium Study Library Management</p>
+      <h1>HML Library</h1>
+      <p class="subtitle">Seats · Lockers · Enquiries · Focus Timer</p>
       <p class="auth-features" aria-label="What this app does">
-        <span>🪑 Live Seat Map</span><span>💬 WhatsApp Fee Reminders</span><span>💰 Fees &amp; Finance</span><span>🎓 Student Portal</span>
+        <span>🪑 Live Seat Map</span><span>🔐 Lockers</span><span>📞 Enquiries</span><span>⏱️ Focus Timer</span><span>💬 WhatsApp Reminders</span>
       </p>
       <p class="hint">📱 Phone par bhi pura dashboard — seats, fees, attendance sab server par safe save hota hai.</p>
       <p class="legend-line" aria-label="Seat colours">
@@ -158,7 +158,7 @@
 <!-- ============ ADMIN PANEL ============ -->
 <main id="adminView" class="app-shell hidden">
   <aside class="sidebar" aria-label="Admin navigation">
-    <div class="side-brand">🛡️ <strong>Admin Panel</strong><span>Library On Autopilot</span></div>
+    <div class="side-brand">🛡️ <strong>Admin Panel</strong><span>HML Library</span></div>
     <nav class="sidenav" id="adminNav">
       <button type="button" data-admin-section="overview" class="active">📊 Overview</button>
       <button type="button" data-admin-section="pending">⏳ Pending <span id="adminPendingCount" class="badge pending hidden"></span></button>
@@ -174,7 +174,7 @@
   </aside>
   <div class="main-col">
     <header class="topbar">
-      <div><strong>Admin Panel</strong> <span class="muted">· Library On Autopilot</span></div>
+      <div><strong>Admin Panel</strong> <span class="muted">· HML Library</span></div>
       <div class="topbar-right">
         <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
         <button id="adminRefresh" class="ghost" type="button">↻ Refresh</button>
@@ -206,6 +206,9 @@
       <button type="button" data-section="overview" class="active">📊 Overview</button>
       <button type="button" data-section="seats">🪑 Seat Map</button>
       <button type="button" data-section="students">🎓 Students</button>
+      <button type="button" data-section="branches">🏢 Branches &amp; Lockers</button>
+      <button type="button" data-section="enquiries" id="enquiriesNavBtn">📞 Enquiries</button>
+      <button type="button" data-section="focus">⏱️ Focus Timer</button>
       <button type="button" data-section="shifts">🕐 Shifts</button>
       <button type="button" data-section="attendance">✅ Attendance</button>
       <button type="button" data-section="fees" id="feesNavBtn">💰 Fees &amp; Reminders</button>

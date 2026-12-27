@@ -256,8 +256,8 @@ function sanitiseSettings(input, account) {
     contact: str(s.contact, 200),
     contactPhone: str(s.contactPhone, 32),
     contactEmail: str(s.contactEmail, 160).toLowerCase(),
-    primaryColor: hexColor(s.primaryColor, '#4f46e5'),
-    secondaryColor: hexColor(s.secondaryColor, '#0ea5e9'),
+    primaryColor: hexColor(s.primaryColor, '#0b2545'),
+    secondaryColor: hexColor(s.secondaryColor, '#0f766e'),
     rules: str(s.rules, 5000),
     timings: str(s.timings, 500),
     receiptText: str(s.receiptText, 1000),
@@ -289,16 +289,23 @@ function defaultIntegrationSettings() {
   return {
     razorpay: { enabled: false, displayName: '' },
     email: { enabled: false, fromName: '' },
+    biometric: { enabled: false, provider: '', deviceName: '', branch: '' },
     customDomain: '',
   };
 }
 function sanitiseIntegrationSettings(input) {
   const s = obj(input);
   const base = defaultIntegrationSettings();
-  const rz = obj(s.razorpay); const em = obj(s.email);
+  const rz = obj(s.razorpay); const em = obj(s.email); const bio = obj(s.biometric);
   return {
     razorpay: { enabled: bool(rz.enabled, false), displayName: str(rz.displayName, 120) },
     email: { enabled: bool(em.enabled, false), fromName: str(em.fromName, 120) },
+    // Configuration only: live biometric attendance needs a compatible
+    // device/vendor account, API credentials and a tested sync.
+    biometric: {
+      enabled: bool(bio.enabled, false), provider: str(bio.provider, 120),
+      deviceName: str(bio.deviceName, 120), branch: str(bio.branch, 120),
+    },
     customDomain: str(s.customDomain, 253).toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''),
   };
 }
@@ -389,6 +396,7 @@ function sanitiseStudent(raw, ctx) {
     joinedDate: admissionDate,
     admissionDate,
     membershipStatus: MEMBERSHIP_STATUSES.includes(st.membershipStatus) ? st.membershipStatus : 'active',
+    branch: str(st.branch, 120),
     whatsappConsent: bool(st.whatsappConsent, false),
     notes: str(st.notes, 500),
     history: sanitiseHistory(st.history),
@@ -761,6 +769,65 @@ function validateWorkspaceConflicts(workspace) {
   return true;
 }
 
+/* ---------------- HML branches / lockers / enquiries / focus ---------------- */
+function sanitiseBranches(input) {
+  const seen = new Set(); const out = [];
+  for (const item of arr(input, 100)) {
+    const b = obj(item); const name = str(b.name, 120); if (!name) continue;
+    let id = str(b.id, 64) || slug(name, randId('branch'));
+    if (seen.has(id)) id = `${id}-${out.length + 1}`; seen.add(id);
+    out.push({ id, name, address: str(b.address, 500), phone: str(b.phone, 32), notes: str(b.notes, 500) });
+  }
+  return out;
+}
+function sanitiseLockers(input, validStudentIds) {
+  const seen = new Set(); const assigned = new Set(); const out = [];
+  for (const item of arr(input, 5000)) {
+    const l = obj(item); const label = str(l.label || l.number, 40); if (!label) continue;
+    let id = str(l.id, 64) || randId('locker');
+    if (seen.has(id)) id = `${id}-${out.length + 1}`; seen.add(id);
+    let status = ['available', 'assigned', 'maintenance'].includes(l.status) ? l.status : 'available';
+    let studentId = str(l.studentId, 32).toUpperCase();
+    if (status !== 'assigned' || !validStudentIds.has(studentId) || assigned.has(studentId)) {
+      if (status === 'assigned') status = 'available';
+      studentId = '';
+    } else assigned.add(studentId);
+    out.push({
+      id, label, branch: str(l.branch, 120), status, studentId,
+      assignedDate: status === 'assigned' ? dateOrEmpty(l.assignedDate) : '',
+      monthlyFee: money(l.monthlyFee), notes: str(l.notes, 500),
+    });
+  }
+  return out;
+}
+function sanitiseEnquiries(input) {
+  return arrLast(input, 5000).map((item) => {
+    const e = obj(item);
+    return {
+      id: str(e.id, 64) || randId('enq'), name: str(e.name, 120),
+      mobile: str(e.mobile || e.phone, 32), source: str(e.source, 80) || 'Walk-in',
+      interestedShift: str(e.interestedShift || e.shift, 80), branch: str(e.branch, 120),
+      followUpDate: dateOrEmpty(e.followUpDate),
+      status: ['new', 'contacted', 'visit-scheduled', 'converted', 'lost'].includes(e.status) ? e.status : 'new',
+      notes: str(e.notes, 1000), createdAt: isoOr(e.createdAt),
+      convertedStudentId: str(e.convertedStudentId, 32).toUpperCase(),
+    };
+  }).filter((e) => e.name);
+}
+function sanitiseFocusSessions(input, validStudentIds) {
+  return arrLast(input, 20000).map((item) => {
+    const f = obj(item);
+    return {
+      id: str(f.id, 64) || randId('focus'),
+      studentId: str(f.studentId, 32).toUpperCase(),
+      plannedMinutes: Math.min(600, Math.max(1, Math.round(num(f.plannedMinutes, num(f.minutes, 25))) || 25)),
+      minutes: Math.min(600, Math.max(0, Math.round(num(f.minutes) * 10) / 10)),
+      date: dateOrEmpty(f.date), startedAt: isoOr(f.startedAt), endedAt: isoOr(f.endedAt),
+      completed: bool(f.completed, false),
+    };
+  }).filter((f) => validStudentIds.has(f.studentId) && f.minutes > 0);
+}
+
 /* ---------------- workspace root ---------------- */
 function defaultWorkspace(account) {
   const settings = sanitiseSettings({}, account || {});
@@ -770,6 +837,10 @@ function defaultWorkspace(account) {
     seatLayout: sanitiseSeatLayout(null, settings.totalSeats),
     shifts: DEFAULT_SHIFTS.map((s) => ({ ...s })),
     students: [],
+    branches: [],
+    lockers: [],
+    enquiries: [],
+    focusSessions: [],
     expenses: [],
     incomeEntries: [],
     broadcasts: [],
@@ -830,6 +901,10 @@ function sanitiseWorkspace(input, account, options = {}) {
     seatLayout,
     shifts,
     students,
+    branches: sanitiseBranches(input.branches),
+    lockers: sanitiseLockers(input.lockers, validStudentIds),
+    enquiries: sanitiseEnquiries(input.enquiries),
+    focusSessions: sanitiseFocusSessions(input.focusSessions, validStudentIds),
     expenses: sanitiseExpenses(input.expenses),
     incomeEntries: sanitiseIncomeEntries(input.incomeEntries),
     broadcasts: sanitiseBroadcasts(input.broadcasts),

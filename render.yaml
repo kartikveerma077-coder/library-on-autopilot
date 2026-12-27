@@ -1,4 +1,4 @@
-# Render Blueprint for Library On Autopilot.
+# Render Blueprint for HML Library.
 #
 # One-click deploy: Render Dashboard -> New -> Blueprint -> connect the
 # GitHub repo containing this file (render.yaml must be at the repo root;
@@ -6,8 +6,8 @@
 # and add `rootDir: app` to the web service below).
 #
 # This creates:
-#   - a free Node web service named "library-on-autopilot"
-#     (public URL: https://library-on-autopilot.onrender.com if the name
+#   - a free Node web service named "hml-library"
+#     (public URL: https://hml-library.onrender.com if the name
 #      is available; otherwise Render appends a suffix)
 #   - a free Postgres database wired in via DATABASE_URL
 #
@@ -18,7 +18,7 @@
 
 services:
   - type: web
-    name: library-on-autopilot
+    name: hml-library
     runtime: node
     plan: free
     region: singapore
@@ -31,14 +31,14 @@ services:
         value: production
       - key: DATABASE_URL
         fromDatabase:
-          name: library-on-autopilot-db
+          name: hml-library-db
           property: connectionString
       - key: ADMIN_SETUP_CODE
         generateValue: true
 
 databases:
-  - name: library-on-autopilot-db
-    databaseName: library_on_autopilot
-    user: library_on_autopilot
+  - name: hml-library-db
+    databaseName: hml_library
+    user: hml_library
     plan: free
     region: singapore

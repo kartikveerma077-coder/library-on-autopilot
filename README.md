@@ -1,14 +1,25 @@
-# Library On Autopilot
+# HML Library
 
 Real multi-tenant study-library management SaaS. Owners create an account
-(mobile number + optional email + password), manage seats/students/fees/
-attendance/expenses, and students log in to the Student Portal with their
+(mobile number + optional email + password), manage branches, seats, shifts, students, lockers, enquiries,
+fees, attendance, finance and student focus sessions, and students log in to the Student Portal with their
 library + Student ID (e.g. `STU-001`) + registered mobile number.
 
 This is **not a demo**: accounts, sessions, and all tenant data are stored
 server-side in Postgres. Passwords are hashed with scrypt; session cookies
 are httpOnly and only token hashes are stored in the database. There is no
 demo account and no seeded data — every library starts empty.
+
+## HML features
+
+- Multi-branch records: branch field/filter for students, lockers and enquiries
+- Locker management: add/bulk-add, assign, release, maintenance status
+- Enquiry tracking: source, interested shift, follow-up date/status, WhatsApp/call,
+  and one-tap conversion into a student
+- Student Focus Timer: 25/50/90/custom minutes, pause/reset, owner and
+  Student Portal sessions saved on the server
+- Biometric/access is a configuration screen only until a compatible device,
+  vendor account/API credentials and a tested attendance sync are set up
 
 ## Stack
 
@@ -45,8 +56,8 @@ npm test
 ## Deploy on Render — one-click Blueprint (short URL, no Muse name)
 
 The included [`render.yaml`](render.yaml) Blueprint creates everything for
-you: a Node web service named **library-on-autopilot** (so the public URL
-is `https://library-on-autopilot.onrender.com` if that name is available,
+you: a Node web service named **hml-library** (so the public URL
+is `your deployed HML Library URL` if that name is available,
 otherwise Render adds a short suffix) plus a Postgres database, with
 `DATABASE_URL`, `NODE_ENV=production`, and a Render-generated
 `ADMIN_SETUP_CODE` secret already wired up.

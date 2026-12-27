@@ -1,5 +1,5 @@
 'use strict';
-/* Library On Autopilot frontend (vanilla, no CDN — CSP self only).
+/* HML Library frontend (vanilla, no CDN — CSP self only).
    Accounts/tenant data live on the server. localStorage: language, theme + WhatsApp send-queue progress ONLY.
    Seat colours (user choice): boy/male = RED, girl/female = BLUE,
    available = green, reserved = yellow, unavailable = grey.
@@ -33,8 +33,8 @@ const I18N = {
   hinglish: { tabSignIn: 'Sign In', tabSignUp: 'Naya Account Banao', tabStudent: 'Student Portal', identifier: 'Mobile Number ya Email', password: 'Password', keepSignedIn: 'Is device par signed in rakho', signInBtn: 'Library Mein Sign In Karo', libraryName: 'Library Name', ownerName: 'Owner Name', mobile: 'Mobile Number', emailOptional: 'Email (Optional)', createPassword: 'Password Banao (min 6)', confirmPassword: 'Password Confirm Karo', signUpBtn: 'Account Banao aur Shuru Karo', selectLibrary: 'Library Select Karo', studentId: 'Student ID / Roll No', registeredMobile: 'Registered Mobile Number', studentBtn: 'Student Portal Kholo', studentHint: 'Tumhari Student ID library owner deta hai (jaise STU-001).' },
 };
 
-let lang = localStorage.getItem('loa-lang') || 'hinglish';
-let theme = localStorage.getItem('loa-theme') || 'light';
+let lang = localStorage.getItem('hml-lang') || 'hinglish';
+let theme = localStorage.getItem('hml-theme') || 'light';
 let account = null;
 let workspace = null;
 let workspaceVersion = null;
@@ -56,6 +56,7 @@ let studentStatusFilter = '';
 let studentShiftFilter = '';
 let studentGenderFilter = '';
 let studentFeeFilter = '';
+let studentBranchFilter = '';
 let attendanceDate = today();
 let financeMonth = thisMonth();
 let selectedConversationId = null;
@@ -75,7 +76,7 @@ function applyTheme() {
 }
 $$('.theme-toggle').forEach((b) => b.addEventListener('click', () => {
   theme = theme === 'dark' ? 'light' : 'dark';
-  localStorage.setItem('loa-theme', theme);
+  localStorage.setItem('hml-theme', theme);
   applyTheme();
 }));
 function applyLang() {
@@ -87,7 +88,7 @@ function applyLang() {
 }
 $$('.lang-btn').forEach((b) => b.addEventListener('click', () => {
   lang = b.dataset.lang;
-  localStorage.setItem('loa-lang', lang);
+  localStorage.setItem('hml-lang', lang);
   applyLang();
 }));
 
@@ -134,7 +135,7 @@ function showAuthError(msg) {
 function showAuthOk(msg) { const el = $('#authOk'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
 function resetUiState() {
   section = 'overview'; studentSearch = ''; studentStatusFilter = '';
-  studentShiftFilter = ''; studentGenderFilter = ''; studentFeeFilter = '';
+  studentShiftFilter = ''; studentGenderFilter = ''; studentFeeFilter = ''; studentBranchFilter = '';
   seatStatusFilter = ''; seatFloorFilter = ''; seatSectionFilter = ''; seatSearch = '';
   selectedConversationId = null; workspace = null; account = null;
   document.documentElement.removeAttribute('style');
@@ -236,8 +237,8 @@ function normalizeWorkspace(ws) {
   const w = (ws && typeof ws === 'object') ? ws : {};
   w.settings = {
     libraryName: 'My Library', ownerName: '', totalSeats: 60, currency: '₹', nextStudentSeq: 1,
-    logoUrl: '', coverUrl: '', address: '', contact: '', primaryColor: '#1d4ed8',
-    secondaryColor: '#06b6d4', rules: '', timings: '', receiptText: '',
+    logoUrl: '', coverUrl: '', address: '', contact: '', primaryColor: '#0b2545',
+    secondaryColor: '#0f766e', rules: '', timings: '', receiptText: '',
     ...(w.settings || {}),
   };
   w.settings.seatColors = { ...DEFAULT_SEAT_COLORS, ...(w.settings.seatColors || {}) };
@@ -284,7 +285,8 @@ function normalizeWorkspace(ws) {
     return {
       id: s.id || uid('stu'), studentId: s.studentId || '', name: s.name || '', gender: genderOf(s),
       phone: s.phone || '', email: s.email || '', dob: s.dob || '', address: s.address || '',
-      emergencyContact: s.emergencyContact || '', seat: seatLabel ? (Number(seatLabel) || seatLabel) : null,
+      emergencyContact: s.emergencyContact || '', branch: s.branch || '',
+      seat: seatLabel ? (Number(seatLabel) || seatLabel) : null,
       seatId: matched ? matched.id : (s.seatId || null), shift: s.shift || 'Full-Day', shiftId: s.shiftId || '',
       admissionDate: s.admissionDate || s.joinedDate || '', emergencyName: s.emergencyName || '', emergencyPhone: s.emergencyPhone || '',
       fee: num(s.fee), paidAmount: num(s.paidAmount), pendingDue: num(s.pendingDue),
@@ -338,6 +340,26 @@ function normalizeWorkspace(ws) {
   w.whatsapp.deliveryLog = []; // legacy field, always empty in simple WhatsApp
   w.whatsapp.schedule = normalizeWaSchedule(w.whatsapp.schedule);
   w.whatsapp.queue = (Array.isArray(w.whatsapp.queue) ? w.whatsapp.queue : []).map(normalizeWaQueueItem);
+  w.branches = (Array.isArray(w.branches) ? w.branches : []).map((b) => ({
+    id: b.id || uid('branch'), name: b.name || '', address: b.address || '', phone: b.phone || '', notes: b.notes || '',
+  })).filter((b) => b.name);
+  w.lockers = (Array.isArray(w.lockers) ? w.lockers : []).map((l) => ({
+    id: l.id || uid('locker'), label: String(l.label || ''), branch: l.branch || '',
+    status: ['available', 'assigned', 'maintenance'].includes(l.status) ? l.status : 'available',
+    studentId: l.studentId || '', assignedDate: l.assignedDate || '', monthlyFee: num(l.monthlyFee), notes: l.notes || '',
+  })).filter((l) => l.label);
+  w.enquiries = (Array.isArray(w.enquiries) ? w.enquiries : []).map((e) => ({
+    id: e.id || uid('enq'), name: e.name || '', mobile: e.mobile || e.phone || '', source: e.source || 'Walk-in',
+    interestedShift: e.interestedShift || '', branch: e.branch || '', followUpDate: e.followUpDate || '',
+    status: e.status || 'new', notes: e.notes || '', createdAt: e.createdAt || '', convertedStudentId: e.convertedStudentId || '',
+  })).filter((e) => e.name);
+  w.focusSessions = (Array.isArray(w.focusSessions) ? w.focusSessions : []).map((f) => ({
+    id: f.id || uid('focus'), studentId: f.studentId || '', plannedMinutes: num(f.plannedMinutes) || 25,
+    minutes: num(f.minutes), date: f.date || '', startedAt: f.startedAt || '', endedAt: f.endedAt || '',
+    completed: Boolean(f.completed),
+  })).filter((f) => f.studentId && f.minutes > 0);
+  w.integrationSettings = (w.integrationSettings && typeof w.integrationSettings === 'object') ? w.integrationSettings : {};
+  w.integrationSettings.biometric = { enabled: false, provider: '', deviceName: '', branch: '', ...(w.integrationSettings.biometric || {}) };
   return w;
 }
 
@@ -965,6 +987,9 @@ function integrationsHtml() {
     ['customDomain', '🌐 Custom Domain', 'A custom domain needs DNS setup with your hosting provider.'],
   ];
   return `<div class="grid2">
+    <div class="card flush"><h3>🖐️ Biometric / Access Device</h3>
+      <p><span class="badge pending">Configuration only — live nahi hai</span></p>
+      <p class="muted">Biometric attendance tabhi chalegi jab compatible device, vendor account/API credentials aur tested attendance sync setup hoga. Bina uske HML Library attendance ko automatic nahi dikhata.</p></div>
     <div class="card flush"><h3>💬 Simple WhatsApp</h3>
       <p><span class="badge paid">✓ Ready hai</span></p>
       <p class="muted">Koi setup nahi chahiye. WhatsApp button dabao, message ready milega, Send dabao.</p></div>
@@ -1053,6 +1078,8 @@ async function loadStudentPortal() {
       <div class="kv">
         <div><span>Seat</span>${s.seat || s.seatId ? 'Seat ' + esc(s.seat ?? s.seatId) : 'Not assigned'}</div>
         <div><span>Shift</span>${esc(s.shift || '—')}</div>
+        <div><span>Branch</span>${esc(s.branch || '—')}</div>
+        <div><span>Locker</span>${data.locker ? '🔐 Locker ' + esc(data.locker.label) : 'Not assigned'}</div>
         <div><span>Membership</span><span class="badge ${esc(s.membershipStatus || 'active')}">${esc(s.membershipStatus || 'active')}</span></div>
         <div><span>Joined</span>${esc(s.joinedDate || '—')}</div>
         <div><span>Monthly Fee</span>${m(s.fee)}</div>
@@ -1081,6 +1108,26 @@ async function loadStudentPortal() {
       ${broadcasts.map((b) => `<div class="notif-item"><span class="badge pending">📣 ${esc(b.type || 'announcement')}</span>
         <p>${esc(b.message || '')}</p><span class="muted">${esc(String(b.date || '').slice(0, 10))}</span></div>`).join('')}
     </div>` : ''}
+    <div class="card focus-card"><h3>⏱️ Mera Focus Timer</h3>
+      <p class="muted">25, 50, 90 ya custom minute select karo. Session complete/save karne par library record me save hoga.</p>
+      <div class="chip-row">
+        ${[25, 50, 90].map((mins) => `<button type="button" class="chip ${mins === 25 ? 'active' : ''}" data-student-focus="${mins}">${mins} min</button>`).join('')}
+        <span class="focus-custom"><input id="studentFocusCustom" type="number" min="1" max="600" inputmode="numeric" placeholder="Custom">
+        <button type="button" class="small-btn" id="studentFocusCustomBtn">Set</button></span>
+      </div>
+      <div id="studentFocusClock" class="focus-clock">25:00</div>
+      <div class="progress"><div id="studentFocusProgress"></div></div>
+      <div class="toolbar focus-actions">
+        <button type="button" class="primary flush" id="studentFocusStart">Start Focus</button>
+        <button type="button" class="small-btn" id="studentFocusSave">💾 Session Save Karo</button>
+        <button type="button" class="ghost" id="studentFocusReset">↺ Reset</button>
+      </div>
+      <p id="studentFocusMsg" role="status"></p>
+      <h4>Mere Focus Sessions</h4>
+      ${(data.focusSessions || []).length ? (data.focusSessions || []).slice(0, 10).map((f) =>
+        `<p>⏱️ ${num(f.minutes)} min <span class="muted">· ${esc(f.date || '')}${f.completed ? ' · complete ✓' : ''}</span></p>`).join('')
+        : '<p class="muted">Abhi koi focus session save nahi hua.</p>'}
+    </div>
     <div class="card"><h3>💬 Message / Complaint to Library</h3>
       <form id="studentMessageForm">
         <div class="grid2">
@@ -1117,6 +1164,57 @@ async function loadStudentPortal() {
         : '<p class="muted">No payments recorded yet.</p>'}
     </div>`;
   showView('student');
+
+  // Student focus timer (server-saved sessions).
+  let stuFocus = { planned: 25, remaining: 25 * 60, running: false, startedAt: '', interval: null };
+  const paintStuFocus = () => {
+    const clock = $('#studentFocusClock'); if (!clock) { clearInterval(stuFocus.interval); return; }
+    clock.textContent = focusClock(stuFocus.remaining);
+    $('#studentFocusProgress').style.width = `${Math.min(100, Math.max(0, (1 - stuFocus.remaining / (stuFocus.planned * 60)) * 100))}%`;
+    $('#studentFocusStart').textContent = stuFocus.running ? '⏸ Pause'
+      : (stuFocus.remaining < stuFocus.planned * 60 ? 'Resume' : 'Start Focus');
+  };
+  const saveStuFocus = async (completed) => {
+    const elapsed = Math.round(((stuFocus.planned * 60 - stuFocus.remaining) / 60) * 10) / 10;
+    if (elapsed <= 0) { $('#studentFocusMsg').textContent = 'Timer thoda chalao, fir save karo.'; return; }
+    try {
+      await api('/api/student/focus-session', { method: 'POST', body: {
+        plannedMinutes: stuFocus.planned, minutes: completed ? stuFocus.planned : elapsed,
+        startedAt: stuFocus.startedAt, completed,
+      } });
+      toastOk('Focus session save ho gaya ✓');
+      await loadStudentPortal();
+    } catch (err) { $('#studentFocusMsg').textContent = 'Save nahi hua: ' + err.message; }
+  };
+  $$('[data-student-focus]').forEach((b) => b.addEventListener('click', () => {
+    clearInterval(stuFocus.interval); stuFocus = { planned: Number(b.dataset.studentFocus), remaining: Number(b.dataset.studentFocus) * 60, running: false, startedAt: '', interval: null };
+    $$('[data-student-focus]').forEach((x) => x.classList.toggle('active', x === b)); paintStuFocus();
+  }));
+  $('#studentFocusCustomBtn').addEventListener('click', () => {
+    const mins = Math.min(600, Math.max(1, Math.round(num($('#studentFocusCustom').value)) || 25));
+    clearInterval(stuFocus.interval); stuFocus = { planned: mins, remaining: mins * 60, running: false, startedAt: '', interval: null }; paintStuFocus();
+  });
+  $('#studentFocusStart').addEventListener('click', () => {
+    if (stuFocus.running) { clearInterval(stuFocus.interval); stuFocus.running = false; paintStuFocus(); return; }
+    if (!stuFocus.startedAt) stuFocus.startedAt = new Date().toISOString();
+    stuFocus.running = true;
+    stuFocus.interval = setInterval(async () => {
+      stuFocus.remaining -= 1;
+      if (stuFocus.remaining <= 0) {
+        stuFocus.remaining = 0; clearInterval(stuFocus.interval); stuFocus.running = false; paintStuFocus();
+        await saveStuFocus(true); return;
+      }
+      paintStuFocus();
+    }, 1000);
+    paintStuFocus();
+  });
+  $('#studentFocusSave').addEventListener('click', async () => {
+    clearInterval(stuFocus.interval); stuFocus.running = false; await saveStuFocus(false);
+  });
+  $('#studentFocusReset').addEventListener('click', () => {
+    clearInterval(stuFocus.interval); stuFocus.remaining = stuFocus.planned * 60; stuFocus.running = false; stuFocus.startedAt = ''; paintStuFocus();
+  });
+  paintStuFocus();
 
   const payBtn = $('#studentPayOnline');
   if (payBtn) payBtn.addEventListener('click', async () => {
@@ -1209,12 +1307,16 @@ function renderDashboard() {
   const unread = unreadChatCount();
   $('#chatNavBtn').textContent = unread ? `💬 Chat / Complaints (${unread} unread)` : '💬 Chat / Complaints';
   const waToday = waQueueTodayCount();
+  const enqNav = $('#enquiriesNavBtn');
+  const dueEnquiries = workspace.enquiries.filter((e) => !['converted', 'lost'].includes(e.status) && e.followUpDate && e.followUpDate <= today()).length;
+  if (enqNav) enqNav.textContent = dueEnquiries ? `📞 Enquiries (${dueEnquiries} follow-up)` : '📞 Enquiries';
   const waNav = $('#whatsappNavBtn');
   if (waNav) waNav.textContent = waToday ? `💬 WhatsApp Reminders (${waToday} aaj)` : '💬 WhatsApp Reminders';
   $$('#mobileNav [data-mobile-section]').forEach((b) => b.classList.toggle('active', b.dataset.mobileSection === section));
   renderOwnerNotice();
   const renderers = {
-    overview: renderOverview, seats: renderSeats, students: renderStudents, shifts: renderShifts,
+    overview: renderOverview, seats: renderSeats, students: renderStudents,
+    branches: renderBranches, enquiries: renderEnquiries, focus: renderFocus, shifts: renderShifts,
     attendance: renderAttendance, fees: renderFees, whatsapp: renderWhatsApp, finance: renderFinance, calculator: renderCalculator,
     broadcast: renderBroadcast, chat: renderChat, insights: renderInsights,
     notifications: renderNotifications, receipts: renderReceipts, settings: renderSettings,
@@ -1817,7 +1919,7 @@ function renderStudents() {
     dueAmount: all.filter((s) => !isInactive(s)).reduce((sum, s) => sum + dueOf(s), 0),
   };
   const filtered = all.filter((s) => {
-    const haystack = [s.name, s.studentId, s.phone, s.email, s.seat, s.shift]
+    const haystack = [s.name, s.studentId, s.phone, s.email, s.seat, s.shift, s.branch]
       .map((v) => String(v ?? '').toLowerCase()).join(' ');
     const feeOk = !studentFeeFilter
       || (studentFeeFilter === 'due' && dueOf(s) > 0)
@@ -1828,7 +1930,8 @@ function renderStudents() {
       && (!studentGenderFilter || genderOf(s) === studentGenderFilter)
       && feeOk
       && (!studentStatusFilter || (studentStatusFilter === 'inactive' ? isInactive(s) : !isInactive(s)))
-      && (!studentShiftFilter || s.shift === studentShiftFilter);
+      && (!studentShiftFilter || s.shift === studentShiftFilter)
+      && (!studentBranchFilter || s.branch === studentBranchFilter);
   }).sort((a, b) => (isInactive(a) - isInactive(b))
     || (dueOf(b) - dueOf(a)) || String(a.name).localeCompare(String(b.name)));
   const initials = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2)
@@ -1850,6 +1953,7 @@ function renderStudents() {
       <div class="student-meta">
         <span>🪑 ${s.seat ? 'Seat ' + esc(s.seat) : 'Seat nahi mili'}</span>
         <span>🕐 ${esc(s.shift || '—')}</span>
+        ${s.branch ? `<span>🏢 ${esc(s.branch)}</span>` : ''}
         <span>📱 ${esc(s.phone || 'Number nahi hai')}</span>
         ${s.dueDate ? `<span>📅 Due date: ${esc(s.dueDate)}</span>` : ''}
       </div>
@@ -1891,6 +1995,7 @@ function renderStudents() {
         <input id="studentSearch" type="search" placeholder="🔎 Naam, ID, mobile, seat search karo…" value="${esc(studentSearch)}" aria-label="Search students">
         <select id="studentShiftFilter" aria-label="Filter by shift"><option value="">Sab shifts</option>
           ${workspace.shifts.map((sh) => `<option ${sh.name === studentShiftFilter ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select>
+        <select id="studentBranchFilter" aria-label="Filter by branch">${branchOptionsHtml(studentBranchFilter, true)}</select>
         <select id="studentStatusFilter" aria-label="Filter by membership">
           <option value="">Active + Inactive</option>
           <option value="active" ${studentStatusFilter === 'active' ? 'selected' : ''}>Sirf Active</option>
@@ -1931,6 +2036,7 @@ function renderStudents() {
   $('#studentSearch').addEventListener('input', (e) => { studentSearch = e.target.value; onStudentSearch(); });
   $('#studentStatusFilter').addEventListener('change', (e) => { studentStatusFilter = e.target.value; renderStudents(); });
   $('#studentShiftFilter').addEventListener('change', (e) => { studentShiftFilter = e.target.value; renderStudents(); });
+  $('#studentBranchFilter').addEventListener('change', (e) => { studentBranchFilter = e.target.value; renderStudents(); });
   $$('[data-student-chip]').forEach((b) => b.addEventListener('click', () => {
     const [group, value] = b.dataset.studentChip.split(':');
     if (group === 'all') { studentGenderFilter = ''; studentFeeFilter = ''; }
@@ -1944,7 +2050,7 @@ function renderStudents() {
   const clearStu = $('#clearStudentFilters');
   if (clearStu) clearStu.addEventListener('click', () => {
     studentSearch = ''; studentStatusFilter = ''; studentShiftFilter = '';
-    studentGenderFilter = ''; studentFeeFilter = ''; renderStudents();
+    studentGenderFilter = ''; studentFeeFilter = ''; studentBranchFilter = ''; renderStudents();
   });
   $('#exportStudentsCsv').addEventListener('click', () => { download('students.csv', studentsCsv(), 'text/csv'); toastOk('Students CSV downloaded ✓'); });
   $('#exportStudentsXls').addEventListener('click', () => { download('students.xls', studentsXls(), 'application/vnd.ms-excel'); toastOk('Excel (.xls) file downloaded ✓'); });
@@ -1982,12 +2088,14 @@ function seatOptionsHtml(selectedSeatId, selectedSeatLabel) {
 }
 function openStudentModal(student, preset) {
   const s = student || {
-    name: '', gender: '', phone: '', email: '', dob: '', address: '', emergencyContact: '',
+    name: preset.name || '', gender: '', phone: preset.phone || '', email: '', dob: '', address: '', emergencyContact: '',
+    branch: preset.branch || '',
     seat: preset.seat || null, seatId: preset.seatId || null, shift: preset.shift || 'Full-Day',
     fee: '', paidAmount: 0, pendingDue: 0, feeCycleMonth: thisMonth(), securityDeposit: 0, dueDate: '', joinedDate: today(),
     membershipStatus: 'active', whatsappConsent: true, notes: '', history: [],
   };
   openModal(student ? `Edit Student (${student.studentId})` : 'Add Student', `
+    ${branchDatalistHtml()}
     <div class="grid2">
       <label><span>Full Name</span><input name="name" required value="${esc(s.name)}"></label>
       <label><span>Boy / Girl — seat colour: ♂ Boy = RED, ♀ Girl = BLUE</span>
@@ -2004,6 +2112,7 @@ function openStudentModal(student, preset) {
     <label><span>Address</span><textarea name="address" rows="2">${esc(s.address || '')}</textarea></label>
     <div class="grid2">
       <label><span>Seat</span><select name="seatId">${seatOptionsHtml(s.seatId, s.seat)}</select></label>
+      <label><span>Branch</span><input name="branch" list="hmlBranchList" value="${esc(s.branch || '')}" placeholder="Branch naam"></label>
       <label><span>Shift</span><select name="shift">${workspace.shifts.map((sh) =>
         `<option ${sh.name === s.shift ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select></label>
       <label><span>Monthly Fee (${esc(cur())})</span><input name="fee" type="number" min="0" step="any" inputmode="decimal" required value="${esc(s.fee)}"></label>
@@ -2042,6 +2151,7 @@ function openStudentModal(student, preset) {
       studentId: student ? student.studentId : '',
       name: fd.get('name'), gender: fd.get('gender'), phone: fd.get('phone'), email: fd.get('email'),
       dob: fd.get('dob'), address: fd.get('address'), emergencyContact: fd.get('emergencyContact'),
+      branch: fd.get('branch') || '',
       seat: seat ? (Number(seat.label) || seat.label) : null, seatId: seat ? seat.id : null,
       shift: shiftVal, fee: num(fd.get('fee')), paidAmount: num(fd.get('paidAmount')),
       pendingDue: student ? num(student.pendingDue) : 0,
@@ -2059,7 +2169,16 @@ function openStudentModal(student, preset) {
     } else {
       if (!workspace.students.some((x) => x.id === record.id)) workspace.students.push(record); // retry-safe; server assigns STU-xxx ID
     }
-    const ok = await saveWorkspace(student ? 'Student updated ✓' : 'Student added ✓');
+    let ok = await saveWorkspace(student ? 'Student updated ✓' : 'Student added ✓');
+    if (ok && !student && preset.enquiryId) {
+      const savedStudent = workspace.students.find((x) => x.phone === record.phone && x.name === record.name);
+      const enquiry = workspace.enquiries.find((x) => x.id === preset.enquiryId);
+      if (enquiry) {
+        enquiry.status = 'converted';
+        enquiry.convertedStudentId = savedStudent ? savedStudent.studentId : '';
+        ok = await saveWorkspace('Enquiry student me convert ho gayi ✓');
+      }
+    }
     renderDashboard();
     return ok;
   });
@@ -2130,6 +2249,426 @@ function openTransferModal(s) {
     addHistory(s, `Transferred ${from} → Seat ${s.seat ?? '—'}/${s.shift}${fd.get('reason') ? ' (' + fd.get('reason') + ')' : ''}`);
     const ok = await saveWorkspace('Student transferred ✓'); renderDashboard(); return ok;
   }, 'Transfer');
+}
+
+/* ---------- HML branches & lockers ---------- */
+let lockerSearch = ''; let lockerBranchFilter = ''; let lockerStatusFilter = '';
+let enquirySearch = ''; let enquiryStatusFilter = ''; let enquiryBranchFilter = '';
+const branchNames = () => [...new Set([
+  ...workspace.branches.map((b) => b.name),
+  ...workspace.students.map((s) => s.branch), ...workspace.lockers.map((l) => l.branch),
+  ...workspace.enquiries.map((e) => e.branch),
+].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const branchOptionsHtml = (selected = '', includeAll = false) =>
+  `${includeAll ? '<option value="">Sab branches</option>' : '<option value="">— Branch select karo —</option>'}` +
+  branchNames().map((name) => `<option ${name === selected ? 'selected' : ''}>${esc(name)}</option>`).join('');
+const branchDatalistHtml = () => `<datalist id="hmlBranchList">${branchNames().map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`;
+
+function openBranchModal(branch) {
+  const b = branch || { name: '', address: '', phone: '', notes: '' };
+  openModal(branch ? `Edit Branch — ${b.name}` : '🏢 Nayi Branch Add Karo', `
+    <label><span>Branch Name *</span><input name="name" required value="${esc(b.name)}" placeholder="e.g. Main Branch / Sector 12"></label>
+    <label><span>Address</span><textarea name="address" rows="2">${esc(b.address || '')}</textarea></label>
+    <div class="grid2">
+      <label><span>Phone / WhatsApp</span><input name="phone" inputmode="tel" value="${esc(b.phone || '')}"></label>
+      <label><span>Notes</span><input name="notes" value="${esc(b.notes || '')}"></label>
+    </div>`, async (fd) => {
+    const name = String(fd.get('name') || '').trim();
+    if (!name) { modalError('Branch name zaroori hai.'); return false; }
+    if (workspace.branches.some((x) => x.id !== b.id && x.name.toLowerCase() === name.toLowerCase())) {
+      modalError('Is naam ki branch pehle se hai.'); return false;
+    }
+    const oldName = b.name;
+    const record = { id: b.id || uid('branch'), name, address: fd.get('address'), phone: fd.get('phone'), notes: fd.get('notes') };
+    if (branch) {
+      workspace.branches = workspace.branches.map((x) => (x.id === b.id ? record : x));
+      if (oldName && oldName !== name) {
+        workspace.students.forEach((s) => { if (s.branch === oldName) s.branch = name; });
+        workspace.lockers.forEach((l) => { if (l.branch === oldName) l.branch = name; });
+        workspace.enquiries.forEach((e) => { if (e.branch === oldName) e.branch = name; });
+      }
+    } else workspace.branches.push(record);
+    const ok = await saveWorkspace(branch ? 'Branch updated ✓' : 'Branch add ho gayi ✓');
+    renderDashboard(); return ok;
+  }, branch ? 'Save Branch' : 'Branch Add Karo');
+}
+
+function openLockerModal(locker) {
+  const l = locker || { label: '', branch: lockerBranchFilter || '', status: 'available', studentId: '', monthlyFee: 0, notes: '' };
+  const assignedElsewhere = new Set(workspace.lockers.filter((x) => x.id !== l.id && x.status === 'assigned').map((x) => x.studentId));
+  openModal(locker ? `Locker ${l.label}` : '🔐 Locker Add Karo', `
+    ${branchDatalistHtml()}
+    <div class="grid2">
+      <label><span>Locker Number / Label *</span><input name="label" required value="${esc(l.label)}" placeholder="e.g. L-01"></label>
+      <label><span>Branch</span><input name="branch" list="hmlBranchList" value="${esc(l.branch || '')}" placeholder="Branch naam"></label>
+      <label><span>Status</span><select name="status">
+        <option value="available" ${l.status === 'available' ? 'selected' : ''}>Available</option>
+        <option value="assigned" ${l.status === 'assigned' ? 'selected' : ''}>Assigned</option>
+        <option value="maintenance" ${l.status === 'maintenance' ? 'selected' : ''}>Maintenance / Band</option></select></label>
+      <label><span>Student (Assigned ho to)</span><select name="studentId"><option value="">— Student select karo —</option>
+        ${activeStudents().filter((s) => !assignedElsewhere.has(s.studentId)).map((s) =>
+          `<option value="${esc(s.studentId)}" ${s.studentId === l.studentId ? 'selected' : ''}>${esc(s.name)} (${esc(s.studentId)})${s.branch ? ' · ' + esc(s.branch) : ''}</option>`).join('')}</select></label>
+      <label><span>Monthly Locker Fee (${esc(cur())})</span><input name="monthlyFee" type="number" min="0" step="any" inputmode="decimal" value="${num(l.monthlyFee)}"></label>
+      <label><span>Notes</span><input name="notes" value="${esc(l.notes || '')}"></label>
+    </div>`, async (fd) => {
+    const status = fd.get('status'); const studentId = fd.get('studentId') || '';
+    if (status === 'assigned' && !studentId) { modalError('Assigned locker ke liye student select karo.'); return false; }
+    const record = {
+      id: l.id || uid('locker'), label: String(fd.get('label') || '').trim(), branch: fd.get('branch'),
+      status, studentId: status === 'assigned' ? studentId : '',
+      assignedDate: status === 'assigned' ? (l.assignedDate || today()) : '',
+      monthlyFee: num(fd.get('monthlyFee')), notes: fd.get('notes'),
+    };
+    if (locker) workspace.lockers = workspace.lockers.map((x) => (x.id === l.id ? record : x));
+    else workspace.lockers.push(record);
+    const ok = await saveWorkspace('Locker saved ✓'); renderDashboard(); return ok;
+  }, 'Locker Save Karo');
+}
+
+function renderBranches() {
+  const q = lockerSearch.trim().toLowerCase();
+  const studentById = new Map(workspace.students.map((s) => [s.studentId, s]));
+  const lockers = workspace.lockers.filter((l) => {
+    const s = studentById.get(l.studentId);
+    const hay = [l.label, l.branch, l.status, s && s.name, s && s.studentId].join(' ').toLowerCase();
+    return (!q || hay.includes(q)) && (!lockerBranchFilter || l.branch === lockerBranchFilter)
+      && (!lockerStatusFilter || l.status === lockerStatusFilter);
+  });
+  const counts = {
+    total: workspace.lockers.length,
+    available: workspace.lockers.filter((l) => l.status === 'available').length,
+    assigned: workspace.lockers.filter((l) => l.status === 'assigned').length,
+    maintenance: workspace.lockers.filter((l) => l.status === 'maintenance').length,
+  };
+  $('#dashboardContent').innerHTML = `
+    <h2>🏢 Branches &amp; 🔐 Lockers</h2>
+    <div class="kpis">
+      ${kpiCard('Branches', workspace.branches.length)}
+      ${kpiCard('Total Lockers', counts.total)}
+      ${kpiCard('Available Lockers', counts.available)}
+      ${kpiCard('Assigned Lockers', counts.assigned)}
+    </div>
+    <div class="card"><div class="toolbar flush"><h3 class="flush">🏢 Meri Branches</h3>
+      <button type="button" class="primary flush" id="addBranch">➕ Branch Add Karo</button></div>
+      ${workspace.branches.length ? `<div class="hml-grid">${workspace.branches.map((b) => {
+        const students = workspace.students.filter((s) => s.branch === b.name && s.membershipStatus === 'active').length;
+        const branchLockers = workspace.lockers.filter((l) => l.branch === b.name);
+        return `<article class="hml-card"><h3>🏢 ${esc(b.name)}</h3>
+          ${b.address ? `<p class="muted">📍 ${esc(b.address)}</p>` : ''}
+          ${b.phone ? `<p>📞 ${esc(b.phone)}</p>` : ''}
+          <p><span class="badge active">${students} active students</span>
+             <span class="badge available">${branchLockers.filter((l) => l.status === 'available').length}/${branchLockers.length} lockers available</span></p>
+          <div class="actions">
+            <button type="button" class="small-btn" data-branch-students="${esc(b.name)}">🎓 Students Dekho</button>
+            <button type="button" class="small-btn" data-edit-branch="${esc(b.id)}">✏️ Edit</button>
+            <button type="button" class="danger-btn" data-delete-branch="${esc(b.id)}">Delete</button>
+          </div></article>`;
+      }).join('')}</div>` : '<p class="muted">Abhi branch nahi hai. Pehli branch add karo — students, lockers aur enquiries me branch select kar sakoge.</p>'}
+    </div>
+    <div class="card"><h3>🔐 Locker Management</h3>
+      <div class="toolbar flush">
+        <input id="lockerSearch" type="search" placeholder="🔎 Locker, student ya branch search…" value="${esc(lockerSearch)}">
+        <select id="lockerBranchFilter">${branchOptionsHtml(lockerBranchFilter, true)}</select>
+        <select id="lockerStatusFilter"><option value="">Sab status</option>
+          ${['available', 'assigned', 'maintenance'].map((st) => `<option value="${st}" ${lockerStatusFilter === st ? 'selected' : ''}>${st}</option>`).join('')}</select>
+        <button type="button" class="primary flush" id="addLocker">➕ Locker Add Karo</button>
+        <button type="button" class="small-btn" id="bulkLockers">➕ Ek Saath Kai Locker</button>
+      </div>
+      <p class="muted">${counts.available} available · ${counts.assigned} assigned · ${counts.maintenance} maintenance</p>
+      ${lockers.length ? `<div class="hml-grid">${lockers.map((l) => {
+        const s = studentById.get(l.studentId);
+        return `<article class="hml-card locker-${esc(l.status)}">
+          <h3>🔐 Locker ${esc(l.label)}</h3>
+          <p><span class="badge ${l.status === 'assigned' ? 'pending' : l.status === 'available' ? 'available' : 'unavailable'}">${esc(l.status)}</span>
+          ${l.branch ? `<span class="badge">🏢 ${esc(l.branch)}</span>` : ''}</p>
+          ${s ? `<p>${nameHtml(s)}<br><span class="muted">${esc(s.studentId)} · ${esc(s.phone || '')}${l.assignedDate ? ' · Assigned ' + esc(l.assignedDate) : ''}</span></p>`
+            : '<p class="muted">Koi student assigned nahi hai.</p>'}
+          ${num(l.monthlyFee) ? `<p>Monthly fee: <strong>${money(l.monthlyFee)}</strong></p>` : ''}
+          ${l.notes ? `<p class="muted">${esc(l.notes)}</p>` : ''}
+          <div class="actions">
+            <button type="button" class="small-btn" data-edit-locker="${esc(l.id)}">${l.status === 'assigned' ? '✏️ Change' : '👤 Assign / Edit'}</button>
+            ${l.status === 'assigned' ? `<button type="button" class="small-btn" data-release-locker="${esc(l.id)}">↩ Release</button>` : ''}
+            <button type="button" class="small-btn" data-maintenance-locker="${esc(l.id)}">${l.status === 'maintenance' ? '✓ Available Karo' : '🛠 Maintenance'}</button>
+            <button type="button" class="danger-btn" data-delete-locker="${esc(l.id)}">Delete</button>
+          </div></article>`;
+      }).join('')}</div>` : '<p class="muted">Is filter me koi locker nahi mila.</p>'}
+    </div>`;
+  $('#addBranch').addEventListener('click', () => openBranchModal(null));
+  $('#addLocker').addEventListener('click', () => openLockerModal(null));
+  $('#bulkLockers').addEventListener('click', () => {
+    openModal('🔐 Ek Saath Locker Add Karo', `${branchDatalistHtml()}
+      <div class="grid3">
+        <label><span>Prefix</span><input name="prefix" value="L-" required></label>
+        <label><span>Start Number</span><input name="start" type="number" min="1" value="1" required></label>
+        <label><span>Kitne Locker?</span><input name="count" type="number" min="1" max="500" value="20" required></label>
+      </div>
+      <label><span>Branch</span><input name="branch" list="hmlBranchList" value="${esc(lockerBranchFilter)}"></label>`,
+    async (fd) => {
+      const prefix = String(fd.get('prefix') || 'L-'); const start = Math.max(1, Math.round(num(fd.get('start')) || 1));
+      const count = Math.min(500, Math.max(1, Math.round(num(fd.get('count')) || 1)));
+      const existing = new Set(workspace.lockers.map((l) => `${l.branch}|${l.label}`.toLowerCase()));
+      let added = 0;
+      for (let i = 0; i < count; i += 1) {
+        const label = prefix + String(start + i).padStart(2, '0');
+        const key = `${fd.get('branch') || ''}|${label}`.toLowerCase();
+        if (existing.has(key)) continue;
+        workspace.lockers.push({ id: uid('locker'), label, branch: fd.get('branch') || '', status: 'available', studentId: '', assignedDate: '', monthlyFee: 0, notes: '' });
+        added += 1;
+      }
+      const ok = await saveWorkspace(`${added} locker add ho gaye ✓`); renderDashboard(); return ok;
+    }, 'Locker Add Karo');
+  });
+  const search = $('#lockerSearch');
+  search.addEventListener('input', debounce(() => {
+    lockerSearch = search.value; const pos = search.selectionStart; renderBranches();
+    const input = $('#lockerSearch'); input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {}
+  }, 90));
+  $('#lockerBranchFilter').addEventListener('change', (e) => { lockerBranchFilter = e.target.value; renderBranches(); });
+  $('#lockerStatusFilter').addEventListener('change', (e) => { lockerStatusFilter = e.target.value; renderBranches(); });
+  $$('[data-edit-branch]').forEach((b) => b.addEventListener('click', () =>
+    openBranchModal(workspace.branches.find((x) => x.id === b.dataset.editBranch))));
+  $$('[data-delete-branch]').forEach((b) => b.addEventListener('click', async () => {
+    const branch = workspace.branches.find((x) => x.id === b.dataset.deleteBranch);
+    if (!confirm(`Branch "${branch.name}" delete karein? Students/lockers ka data delete nahi hoga, sirf branch list se hategi.`)) return;
+    workspace.branches = workspace.branches.filter((x) => x.id !== branch.id);
+    await saveWorkspace('Branch deleted ✓'); renderDashboard();
+  }));
+  $$('[data-branch-students]').forEach((b) => b.addEventListener('click', () => {
+    studentBranchFilter = b.dataset.branchStudents; goSection('students');
+  }));
+  $$('[data-edit-locker]').forEach((b) => b.addEventListener('click', () =>
+    openLockerModal(workspace.lockers.find((x) => x.id === b.dataset.editLocker))));
+  $$('[data-release-locker]').forEach((b) => b.addEventListener('click', async () => {
+    const l = workspace.lockers.find((x) => x.id === b.dataset.releaseLocker);
+    l.status = 'available'; l.studentId = ''; l.assignedDate = '';
+    await saveWorkspace(`Locker ${l.label} release ho gaya ✓`); renderDashboard();
+  }));
+  $$('[data-maintenance-locker]').forEach((b) => b.addEventListener('click', async () => {
+    const l = workspace.lockers.find((x) => x.id === b.dataset.maintenanceLocker);
+    if (l.status === 'assigned' && !confirm('Assigned locker maintenance me dalne se student hat jayega. Continue?')) return;
+    l.status = l.status === 'maintenance' ? 'available' : 'maintenance';
+    l.studentId = ''; l.assignedDate = '';
+    await saveWorkspace('Locker status saved ✓'); renderDashboard();
+  }));
+  $$('[data-delete-locker]').forEach((b) => b.addEventListener('click', async () => {
+    const l = workspace.lockers.find((x) => x.id === b.dataset.deleteLocker);
+    if (!confirm(`Locker ${l.label} delete karein?`)) return;
+    workspace.lockers = workspace.lockers.filter((x) => x.id !== l.id);
+    await saveWorkspace('Locker deleted ✓'); renderDashboard();
+  }));
+}
+
+/* ---------- HML enquiries / follow-ups ---------- */
+const ENQUIRY_STATUSES = ['new', 'contacted', 'visit-scheduled', 'converted', 'lost'];
+function openEnquiryModal(enquiry) {
+  const e = enquiry || { name: '', mobile: '', source: 'Walk-in', interestedShift: '', branch: enquiryBranchFilter || '', followUpDate: today(), status: 'new', notes: '' };
+  openModal(enquiry ? `Enquiry — ${e.name}` : '📞 Nayi Enquiry Add Karo', `
+    ${branchDatalistHtml()}
+    <div class="grid2">
+      <label><span>Name *</span><input name="name" required value="${esc(e.name)}"></label>
+      <label><span>Mobile Number *</span><input name="mobile" required inputmode="tel" value="${esc(e.mobile)}"></label>
+      <label><span>Source</span><select name="source">
+        ${['Walk-in', 'Phone Call', 'WhatsApp', 'Instagram', 'Google', 'Friend / Referral', 'Poster', 'Other'].map((src) =>
+          `<option ${src === e.source ? 'selected' : ''}>${src}</option>`).join('')}</select></label>
+      <label><span>Interested Shift</span><select name="interestedShift"><option value="">— Shift select karo —</option>
+        ${workspace.shifts.map((sh) => `<option ${sh.name === e.interestedShift ? 'selected' : ''}>${esc(sh.name)}</option>`).join('')}</select></label>
+      <label><span>Branch</span><input name="branch" list="hmlBranchList" value="${esc(e.branch || '')}"></label>
+      <label><span>Follow-up Date</span><input name="followUpDate" type="date" value="${esc(e.followUpDate || '')}"></label>
+      <label><span>Status</span><select name="status">
+        ${ENQUIRY_STATUSES.map((st) => `<option value="${st}" ${st === e.status ? 'selected' : ''}>${st}</option>`).join('')}</select></label>
+    </div>
+    <label><span>Notes</span><textarea name="notes" rows="3">${esc(e.notes || '')}</textarea></label>`,
+  async (fd) => {
+    const record = {
+      id: e.id || uid('enq'), name: fd.get('name'), mobile: fd.get('mobile'), source: fd.get('source'),
+      interestedShift: fd.get('interestedShift'), branch: fd.get('branch'), followUpDate: fd.get('followUpDate'),
+      status: fd.get('status'), notes: fd.get('notes'), createdAt: e.createdAt || new Date().toISOString(),
+      convertedStudentId: e.convertedStudentId || '',
+    };
+    if (enquiry) workspace.enquiries = workspace.enquiries.map((x) => (x.id === e.id ? record : x));
+    else workspace.enquiries.push(record);
+    const ok = await saveWorkspace('Enquiry saved ✓'); renderDashboard(); return ok;
+  }, 'Enquiry Save Karo');
+}
+function renderEnquiries() {
+  const q = enquirySearch.trim().toLowerCase();
+  const dueFollowUps = workspace.enquiries.filter((e) =>
+    !['converted', 'lost'].includes(e.status) && e.followUpDate && e.followUpDate <= today());
+  const list = workspace.enquiries.filter((e) => {
+    const hay = [e.name, e.mobile, e.source, e.branch, e.interestedShift, e.status].join(' ').toLowerCase();
+    return (!q || hay.includes(q)) && (!enquiryStatusFilter || e.status === enquiryStatusFilter)
+      && (!enquiryBranchFilter || e.branch === enquiryBranchFilter);
+  }).sort((a, b) => String(a.followUpDate || '9999').localeCompare(String(b.followUpDate || '9999')));
+  $('#dashboardContent').innerHTML = `
+    <h2>📞 Enquiries &amp; Follow-ups</h2>
+    <div class="kpis">
+      ${kpiCard('Total Enquiries', workspace.enquiries.length)}
+      ${kpiCard('Aaj Follow-up Due', dueFollowUps.length)}
+      ${kpiCard('Converted Students', workspace.enquiries.filter((e) => e.status === 'converted').length)}
+      ${kpiCard('New Enquiries', workspace.enquiries.filter((e) => e.status === 'new').length)}
+    </div>
+    <div class="card"><div class="toolbar flush">
+      <input id="enquirySearch" type="search" placeholder="🔎 Naam, mobile, source search…" value="${esc(enquirySearch)}">
+      <select id="enquiryStatusFilter"><option value="">Sab status</option>
+        ${ENQUIRY_STATUSES.map((st) => `<option value="${st}" ${enquiryStatusFilter === st ? 'selected' : ''}>${st}</option>`).join('')}</select>
+      <select id="enquiryBranchFilter">${branchOptionsHtml(enquiryBranchFilter, true)}</select>
+      <button type="button" class="primary flush" id="addEnquiry">➕ Enquiry Add Karo</button>
+    </div>
+    ${list.length ? `<div class="hml-grid">${list.map((e) => {
+      const due = !['converted', 'lost'].includes(e.status) && e.followUpDate && e.followUpDate <= today();
+      return `<article class="hml-card ${due ? 'followup-due' : ''}">
+        <h3>${esc(e.name)} <span class="badge ${e.status === 'converted' ? 'paid' : e.status === 'lost' ? 'due' : 'pending'}">${esc(e.status)}</span></h3>
+        <p>📱 ${esc(e.mobile)} · ${esc(e.source)}</p>
+        <p class="muted">${e.branch ? '🏢 ' + esc(e.branch) + ' · ' : ''}${e.interestedShift ? '🕐 ' + esc(e.interestedShift) + ' · ' : ''}
+          ${e.followUpDate ? (due ? '⚠️ Follow-up due: ' : '📅 Follow-up: ') + esc(e.followUpDate) : 'Follow-up date nahi hai'}</p>
+        ${e.notes ? `<p>${esc(e.notes)}</p>` : ''}
+        ${e.convertedStudentId ? `<p><span class="badge paid">Student ${esc(e.convertedStudentId)}</span></p>` : ''}
+        <div class="actions">
+          ${waAnchor(e.mobile, `Namaste ${e.name}, main ${workspace.settings.libraryName} se baat kar raha hu. Aapne library ke baare me enquiry ki thi. Kya aap visit / admission ke liye time confirm karenge?`, '💬 WhatsApp', 'small-btn wa-btn')}
+          ${waPhoneValid(e.mobile) ? `<a class="small-btn" href="tel:+${waPhone(e.mobile)}">📞 Call</a>` : ''}
+          <button type="button" class="small-btn" data-edit-enquiry="${esc(e.id)}">✏️ Edit</button>
+          ${e.status !== 'converted' ? `<button type="button" class="approve-btn" data-convert-enquiry="${esc(e.id)}">🎓 Student Banao</button>` : ''}
+          <button type="button" class="danger-btn" data-delete-enquiry="${esc(e.id)}">Delete</button>
+        </div></article>`;
+    }).join('')}</div>` : '<p class="muted">Is filter me koi enquiry nahi mili. Nayi enquiry add karo.</p>'}
+    </div>`;
+  $('#addEnquiry').addEventListener('click', () => openEnquiryModal(null));
+  const search = $('#enquirySearch');
+  search.addEventListener('input', debounce(() => {
+    enquirySearch = search.value; const pos = search.selectionStart; renderEnquiries();
+    const input = $('#enquirySearch'); input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {}
+  }, 90));
+  $('#enquiryStatusFilter').addEventListener('change', (ev) => { enquiryStatusFilter = ev.target.value; renderEnquiries(); });
+  $('#enquiryBranchFilter').addEventListener('change', (ev) => { enquiryBranchFilter = ev.target.value; renderEnquiries(); });
+  $$('[data-edit-enquiry]').forEach((b) => b.addEventListener('click', () =>
+    openEnquiryModal(workspace.enquiries.find((x) => x.id === b.dataset.editEnquiry))));
+  $$('[data-delete-enquiry]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Ye enquiry delete karein?')) return;
+    workspace.enquiries = workspace.enquiries.filter((x) => x.id !== b.dataset.deleteEnquiry);
+    await saveWorkspace('Enquiry deleted ✓'); renderDashboard();
+  }));
+  $$('[data-convert-enquiry]').forEach((b) => b.addEventListener('click', () => {
+    const e = workspace.enquiries.find((x) => x.id === b.dataset.convertEnquiry);
+    openStudentModal(null, {
+      name: e.name, phone: e.mobile, branch: e.branch, shift: e.interestedShift || 'Full-Day', enquiryId: e.id,
+    });
+  }));
+}
+
+/* ---------- HML focus timer ---------- */
+let focusState = { studentId: '', planned: 25, remaining: 25 * 60, running: false, startedAt: '', interval: null };
+function focusClock(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+function stopFocusInterval() {
+  if (focusState.interval) clearInterval(focusState.interval);
+  focusState.interval = null; focusState.running = false;
+}
+function paintFocusTimer() {
+  const clock = $('#focusClock'); const bar = $('#focusProgress');
+  if (!clock) { stopFocusInterval(); return; }
+  clock.textContent = focusClock(focusState.remaining);
+  if (bar) bar.style.width = `${Math.min(100, Math.max(0, (1 - focusState.remaining / (focusState.planned * 60)) * 100))}%`;
+  const startBtn = $('#focusStartPause');
+  if (startBtn) startBtn.textContent = focusState.running ? '⏸ Pause' : (focusState.remaining < focusState.planned * 60 ? 'Resume' : 'Start Focus');
+}
+async function saveOwnerFocusSession(completed) {
+  const elapsedMinutes = Math.round(((focusState.planned * 60 - focusState.remaining) / 60) * 10) / 10;
+  if (!focusState.studentId || elapsedMinutes <= 0) return false;
+  workspace.focusSessions.push({
+    id: uid('focus'), studentId: focusState.studentId, plannedMinutes: focusState.planned,
+    minutes: completed ? focusState.planned : elapsedMinutes, date: today(),
+    startedAt: focusState.startedAt || new Date().toISOString(), endedAt: new Date().toISOString(), completed,
+  });
+  return saveWorkspace(completed ? '🎉 Focus session complete aur save ho gaya ✓' : 'Focus session save ho gaya ✓');
+}
+function renderFocus() {
+  if (!focusState.studentId && activeStudents().length) focusState.studentId = activeStudents()[0].studentId;
+  const sessions = [...workspace.focusSessions].sort((a, b) =>
+    String(b.endedAt || b.date).localeCompare(String(a.endedAt || a.date)));
+  const totalMinutes = sessions.reduce((sum, f) => sum + num(f.minutes), 0);
+  const todayMinutes = sessions.filter((f) => f.date === today()).reduce((sum, f) => sum + num(f.minutes), 0);
+  const byStudent = new Map();
+  sessions.forEach((f) => byStudent.set(f.studentId, (byStudent.get(f.studentId) || 0) + num(f.minutes)));
+  const leaders = [...byStudent.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  const studentName = (id) => {
+    const s = workspace.students.find((x) => x.studentId === id);
+    return s ? `${s.name} (${id})` : id;
+  };
+  $('#dashboardContent').innerHTML = `
+    <h2>⏱️ Student Focus Timer</h2>
+    <div class="kpis">
+      ${kpiCard('Aaj Focus Time', `${Math.round(todayMinutes)} min`)}
+      ${kpiCard('Total Focus Time', `${Math.round(totalMinutes)} min`)}
+      ${kpiCard('Total Sessions', sessions.length)}
+    </div>
+    <div class="card focus-card">
+      <label><span>Student Select Karo</span><select id="focusStudent">
+        <option value="">— Student select karo —</option>
+        ${activeStudents().map((s) => `<option value="${esc(s.studentId)}" ${s.studentId === focusState.studentId ? 'selected' : ''}>${esc(s.name)} (${esc(s.studentId)})${s.branch ? ' · ' + esc(s.branch) : ''}</option>`).join('')}
+      </select></label>
+      <div class="chip-row" role="group" aria-label="Focus duration">
+        ${[25, 50, 90].map((mins) => `<button type="button" class="chip ${focusState.planned === mins ? 'active' : ''}" data-focus-minutes="${mins}">${mins} min</button>`).join('')}
+        <span class="focus-custom"><input id="focusCustom" type="number" min="1" max="600" inputmode="numeric" placeholder="Custom min">
+        <button type="button" class="small-btn" id="focusCustomBtn">Set</button></span>
+      </div>
+      <div id="focusClock" class="focus-clock" aria-live="polite">${focusClock(focusState.remaining)}</div>
+      <div class="progress"><div id="focusProgress"></div></div>
+      <div class="toolbar focus-actions">
+        <button type="button" class="primary flush" id="focusStartPause">Start Focus</button>
+        <button type="button" class="small-btn" id="focusSave">💾 Session Save Karo</button>
+        <button type="button" class="ghost" id="focusReset">↺ Reset</button>
+      </div>
+      <p class="muted">Student apne Student Portal se bhi timer chala sakta hai — session server par save hoga.</p>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>🏆 Focus Leaders</h3>
+        ${leaders.length ? `<ol>${leaders.map(([id, mins]) => `<li>${esc(studentName(id))} — <strong>${Math.round(mins)} min</strong></li>`).join('')}</ol>`
+          : '<p class="muted">Abhi koi focus session save nahi hua.</p>'}</div>
+      <div class="card"><h3>Recent Sessions</h3>
+        ${sessions.length ? sessions.slice(0, 15).map((f) => `<p>⏱️ <strong>${esc(studentName(f.studentId))}</strong> — ${num(f.minutes)} min
+          <span class="muted">(${esc(f.date || '')}${f.completed ? ' · complete ✓' : ''})</span></p>`).join('')
+          : '<p class="muted">Timer start karke pehla session save karo.</p>'}</div>
+    </div>`;
+  paintFocusTimer();
+  $('#focusStudent').addEventListener('change', (e) => { focusState.studentId = e.target.value; });
+  $$('[data-focus-minutes]').forEach((b) => b.addEventListener('click', () => {
+    stopFocusInterval(); focusState.planned = Number(b.dataset.focusMinutes);
+    focusState.remaining = focusState.planned * 60; focusState.startedAt = ''; renderFocus();
+  }));
+  $('#focusCustomBtn').addEventListener('click', () => {
+    const mins = Math.min(600, Math.max(1, Math.round(num($('#focusCustom').value)) || 25));
+    stopFocusInterval(); focusState.planned = mins; focusState.remaining = mins * 60; focusState.startedAt = ''; renderFocus();
+  });
+  $('#focusStartPause').addEventListener('click', () => {
+    if (!focusState.studentId) { toastErr('Pehle student select karo.'); return; }
+    if (focusState.running) { stopFocusInterval(); paintFocusTimer(); return; }
+    if (!focusState.startedAt) focusState.startedAt = new Date().toISOString();
+    focusState.running = true;
+    focusState.interval = setInterval(async () => {
+      focusState.remaining -= 1;
+      if (focusState.remaining <= 0) {
+        focusState.remaining = 0; stopFocusInterval(); paintFocusTimer();
+        await saveOwnerFocusSession(true);
+        focusState.remaining = focusState.planned * 60; focusState.startedAt = '';
+        if (section === 'focus') renderFocus();
+        return;
+      }
+      paintFocusTimer();
+    }, 1000);
+    paintFocusTimer();
+  });
+  $('#focusSave').addEventListener('click', async () => {
+    if (!focusState.studentId) { toastErr('Pehle student select karo.'); return; }
+    stopFocusInterval();
+    if (await saveOwnerFocusSession(false)) {
+      focusState.remaining = focusState.planned * 60; focusState.startedAt = ''; renderFocus();
+    } else toastErr('Timer thoda chalao, fir session save karo.');
+  });
+  $('#focusReset').addEventListener('click', () => {
+    stopFocusInterval(); focusState.remaining = focusState.planned * 60; focusState.startedAt = ''; paintFocusTimer();
+  });
 }
 
 /* ---------- shifts ---------- */
@@ -2551,7 +3090,7 @@ function waQueueRow(q, withActions) {
    Ye queue ek-ek student ka WhatsApp kholti hai, owner Send dabata hai,
    wapas aane par Next student ready milta hai. Progress phone par save
    rehta hai taaki beech mein ruk jaye to wahi se resume ho. */
-const WA_QUEUE_KEY = 'loa-wa-send-queue';
+const WA_QUEUE_KEY = 'hml-wa-send-queue';
 function loadWaSendQueue() {
   try {
     const q = JSON.parse(localStorage.getItem(WA_QUEUE_KEY) || 'null');
@@ -3490,8 +4029,8 @@ function renderSettings() {
           <label><span>Contact (phone / WhatsApp)</span><input name="contact" value="${esc(s.contact || '')}"></label>
           <label><span>Timings</span><input name="timings" placeholder="e.g. 6 AM – 10 PM, all days" value="${esc(s.timings || '')}"></label>
           <label><span>Currency Symbol</span><input name="currency" maxlength="8" value="${esc(s.currency)}"></label>
-          <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#1d4ed8')}"></label>
-          <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#06b6d4')}"></label>
+          <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#0b2545')}"></label>
+          <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#0f766e')}"></label>
           <label><span>Total Seats (syncs seat map)</span>
             <input name="totalSeats" type="number" min="1" step="any" inputmode="decimal" max="1000" required value="${workspace.seatLayout.seats.length}"></label>
         </div>
@@ -3516,6 +4055,18 @@ function renderSettings() {
       </div>
       <p id="integrationTestMsg" role="status"></p>
     </div>
+    <div class="card"><h3>🖐️ Biometric / Access Configuration</h3>
+      <p><span class="badge pending">Configuration only — live attendance abhi nahi hai</span></p>
+      <p class="muted">Yahan device ki jaankari save kar sakte ho. Live biometric attendance ke liye compatible device, vendor account/API credentials aur tested sync setup zaroori hoga.</p>
+      <form id="biometricForm"><div class="grid2">
+        <label><span>Provider / Company</span><input name="provider" value="${esc((workspace.integrationSettings.biometric || {}).provider || '')}" placeholder="e.g. device vendor naam"></label>
+        <label><span>Device Name / Model</span><input name="deviceName" value="${esc((workspace.integrationSettings.biometric || {}).deviceName || '')}"></label>
+        <label><span>Branch</span><input name="branch" list="hmlBranchList" value="${esc((workspace.integrationSettings.biometric || {}).branch || '')}"></label>
+        ${branchDatalistHtml()}
+        <label class="check"><input name="enabled" type="checkbox" ${(workspace.integrationSettings.biometric || {}).enabled ? 'checked' : ''}>
+          <span>Setup ke liye ready mark karo (live nahi)</span></label>
+      </div><button class="primary" type="submit">Biometric Config Save Karo</button></form>
+    </div>
     <div class="card"><h3>Change Password</h3>
       <form id="passwordForm">
         <label><span>Current Password</span><input name="currentPassword" type="password" required autocomplete="current-password"></label>
@@ -3535,6 +4086,15 @@ function renderSettings() {
       <p class="muted">Account mobile: ${esc(account ? account.mobile : '')} · Theme and language are saved on this device only; all library data is saved on the server.</p>
     </div>`;
   wireIntegrations(renderSettings);
+  $('#biometricForm').addEventListener('submit', async (e) => {
+    e.preventDefault(); const fd = new FormData(e.target);
+    workspace.integrationSettings.biometric = {
+      enabled: fd.get('enabled') === 'on', provider: fd.get('provider'),
+      deviceName: fd.get('deviceName'), branch: fd.get('branch'),
+    };
+    await saveWorkspace('Biometric configuration save ho gayi ✓ Live setup abhi baaki hai.');
+    renderDashboard();
+  });
   $('#settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -3888,7 +4448,7 @@ function adminFeeCell(l) {
         : `<button type="button" class="approve-btn" data-fee-paid="${esc(l.id)}" data-paid="true">Mark Paid</button>`}
       <button type="button" class="small-btn" data-notify-owner="${esc(l.id)}">🔔 Notify Owner</button>
       ${waPhoneValid(l.mobile)
-        ? waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, Library On Autopilot`, '💬 WhatsApp')
+        ? waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, HML Library`, '💬 WhatsApp')
         : `<span class="wa-issue"><span class="wa-issue-label">⚠️ Owner ka mobile number sahi nahi hai (${esc(l.mobile || 'nahi hai')}) — WhatsApp nahi khulega, Notify Owner use karo.</span></span>`}
     </div>`;
 }
@@ -4086,12 +4646,12 @@ function renderAdminPlatform() {
       ${adminSettings ? '' : '<p class="error">Platform settings could not be loaded from the server — saving will still be attempted and any error shown honestly.</p>'}
       <form id="platformForm">
         <div class="grid2">
-          <label><span>Platform Name</span><input name="platformName" value="${esc(s.platformName || s.name || 'Library On Autopilot')}"></label>
+          <label><span>Platform Name</span><input name="platformName" value="${esc(s.platformName || s.name || 'HML Library')}"></label>
           <label><span>Support Email</span><input name="supportEmail" type="email" value="${esc(s.supportEmail || '')}"></label>
           <label><span>Support Phone / WhatsApp</span><input name="supportPhone" value="${esc(s.supportPhone || '')}"></label>
           <label><span>Logo URL (same-site/data URL under CSP)</span><input name="logoUrl" type="url" value="${esc(s.logoUrl || '')}"></label>
-          <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#1d4ed8')}"></label>
-          <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#06b6d4')}"></label>
+          <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#0b2545')}"></label>
+          <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#0f766e')}"></label>
           <label><span>Default Monthly Fee (₹)</span><input name="defaultMonthlyFee" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.defaultMonthlyFee ?? '')}"></label>
           <label><span>Trial Days</span><input name="trialDays" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.trialDays ?? '')}"></label>
         </div>

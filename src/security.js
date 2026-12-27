@@ -114,7 +114,7 @@ function verifyTotp(secret, code, { window = 1, timestampMs = Date.now() } = {})
   }
   return false;
 }
-function otpauthUri({ secret, account = 'admin', issuer = 'Library On Autopilot' } = {}) {
+function otpauthUri({ secret, account = 'admin', issuer = 'HML Library' } = {}) {
   const label = encodeURIComponent(`${issuer}:${account}`);
   const params = new URLSearchParams({
     secret, issuer, algorithm: 'SHA1', digits: '6', period: '30',
