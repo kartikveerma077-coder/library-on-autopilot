@@ -48,37 +48,30 @@ test('health endpoint', async () => {
   assert.equal(r.data.ok, true);
 });
 
-test('signup creates a PENDING account: no session, cannot sign in until admin approves', async () => {
+test('signup auto-approved: immediate session, dashboard data, no approval wait', async () => {
   const r = await req('/api/auth/signup', { method: 'POST', body: ownerA });
   assert.equal(r.status, 201);
-  assert.equal(r.data.pending, true);
-  assert.equal(r.data.approvalStatus, 'pending');
-  assert.equal(r.data.account.approvalStatus, 'pending');
-  assert.ok(!r.setCookie.includes('loa_session='), 'pending signup must not start a session');
+  assert.equal(r.data.pending, false);
+  assert.equal(r.data.approvalStatus, 'approved');
+  assert.equal(r.data.account.approvalStatus, 'approved');
+  assert.match(r.setCookie, /loa_session=/, 'signup must start a session (auto sign-in)');
+  assert.match(r.setCookie, /HttpOnly/);
   assert.equal(r.data.account.mobile, '9876543210'); // normalised
-  // Owner email/Gmail is hidden in every non-admin response.
   assert.equal(r.data.account.email, undefined);
   assert.ok(!JSON.stringify(r.data).includes('alpha@example.com'));
   accountA = r.data.account;
-
-  // Correct password but still pending -> 403, and library not in portal list.
-  const blocked = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'secret1' } });
-  assert.equal(blocked.status, 403);
-  assert.match(blocked.data.error, /admin approval/i);
-  const libsBefore = (await req('/api/libraries')).data.libraries;
-  assert.ok(!libsBefore.some((l) => l.libraryName === 'Alpha Study Library'));
-
-  // Admin approval (adapter-level here; admin API approval is tested below).
-  await db.updateAccountApproval(accountA.id, 'approved');
+  // Session from signup works immediately; library is in portal list.
+  const ws0 = await req('/api/workspace', { cookie: r.cookie });
+  assert.equal(ws0.status, 200);
+  assert.ok((await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Alpha Study Library'));
   const login = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'secret1', keepSignedIn: true } });
   assert.equal(login.status, 200);
-  assert.match(login.setCookie, /HttpOnly/);
   assert.equal(login.data.account.approvalStatus, 'approved');
   cookieA = login.cookie;
   const ws = await req('/api/workspace', { cookie: cookieA });
   assert.equal(ws.status, 200);
   assert.equal(ws.data.workspace.settings.totalSeats, 60);
-  assert.equal(ws.data.workspace.students.length, 0); // no seeded demo students
+  assert.equal(ws.data.workspace.students.length, 0);
 });
 
 test('duplicate signup rejected (same mobile, and same email)', async () => {
@@ -159,9 +152,8 @@ test('workspace persistence + student ID assignment + attendance', async () => {
 test('tenant isolation: owner B cannot see owner A data', async () => {
   const signupB = await req('/api/auth/signup', { method: 'POST', body: ownerB });
   assert.equal(signupB.status, 201);
-  assert.equal(signupB.data.pending, true);
-  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9123456780', password: 'secret2' } })).status, 403);
-  await db.updateAccountApproval(signupB.data.account.id, 'approved');
+  assert.equal(signupB.data.pending, false);
+  assert.match(signupB.setCookie, /loa_session=/);
   const loginB = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9123456780', password: 'secret2' } });
   assert.equal(loginB.status, 200);
   cookieB = loginB.cookie;
@@ -367,47 +359,24 @@ test('admin removes one library: owner locked out, other library unaffected', as
 });
 
 
-test('admin approval flow: pending owner cannot login, approve allows, reject blocks', async () => {
+test('single-library: legacy pending/rejected/suspended status never locks owner out', async () => {
   const ownerC = {
     libraryName: 'Gamma Library', ownerName: 'Owner C',
     mobile: '9000000011', email: '', password: 'secret3', confirmPassword: 'secret3',
   };
   const signupC = await req('/api/auth/signup', { method: 'POST', body: ownerC });
   assert.equal(signupC.status, 201);
-  assert.equal(signupC.data.pending, true);
+  assert.equal(signupC.data.pending, false);
   const idC = signupC.data.account.id;
-  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } })).status, 403);
-  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
-
-  const list = await req('/api/admin/libraries', { cookie: adminCookie });
-  assert.equal(list.data.pendingCount, 1);
-  assert.equal(list.data.libraries.find((l) => l.id === idC).approvalStatus, 'pending');
-
-  // Owner session cannot approve; only admin can.
-  const ownerLogin = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9876543210', password: 'newsecret' } });
-  assert.equal((await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', cookie: ownerLogin.cookie, body: {} })).status, 401);
-  assert.equal((await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', body: {} })).status, 401);
-
-  const approved = await req(`/api/admin/libraries/${idC}/approve`, { method: 'POST', cookie: adminCookie, body: {} });
-  assert.equal(approved.status, 200);
-  assert.equal(approved.data.approvalStatus, 'approved');
-  const loginC = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } });
-  assert.equal(loginC.status, 200);
-  assert.ok((await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
-
-  // Reject after approval blocks login and kills the live session.
-  const rejected = await req(`/api/admin/libraries/${idC}/reject`, { method: 'POST', cookie: adminCookie, body: {} });
-  assert.equal(rejected.status, 200);
-  assert.equal(rejected.data.approvalStatus, 'rejected');
-  assert.equal((await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } })).status, 403);
-  assert.equal((await req('/api/workspace', { cookie: loginC.cookie })).status, 401);
-  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
-  // Student portal also blocked for a rejected library.
-  assert.equal((await req('/api/student/signin', {
-    method: 'POST', body: { libraryId: idC, studentId: 'STU-001', mobile: '9000000011' },
-  })).status, 401);
-
-  // Clean up so later counts stay as before.
+  for (const status of ['pending', 'rejected', 'suspended']) {
+    await db.updateAccountApproval(idC, status);
+    const login = await req('/api/auth/signin', { method: 'POST', body: { identifier: '9000000011', password: 'secret3' } });
+    assert.equal(login.status, 200, status + ' account must still sign in');
+    assert.equal((await req('/api/workspace', { cookie: login.cookie })).status, 200);
+    assert.equal((await req('/api/workspace', { cookie: signupC.cookie })).status, 200, 'live session not killed');
+    assert.ok((await req('/api/libraries')).data.libraries.some((l) => l.libraryName === 'Gamma Library'));
+  }
+  await db.updateAccountApproval(idC, 'approved');
   assert.equal((await req(`/api/admin/libraries/${idC}`, { method: 'DELETE', cookie: adminCookie })).status, 200);
 });
 
@@ -876,32 +845,22 @@ test('v2 admin plans, settings, announcement, overview, audit', async () => {
   assert.ok(!auditJson.includes('secret4'));
 });
 
-test('v2 suspend blocks owner + student, reactivate restores', async () => {
+test('v2 legacy suspend status does not block owner or student (single-library)', async () => {
   const suspended = await req(`/api/admin/libraries/${accountD.id}/suspend`, {
     method: 'POST', cookie: adminCookie, body: {},
   });
   assert.equal(suspended.status, 200);
-  assert.equal(suspended.data.approvalStatus, 'suspended');
-  assert.equal((await req('/api/workspace', { cookie: cookieD })).status, 401); // session killed
-  const blocked = await req('/api/auth/signin', {
-    method: 'POST', body: { identifier: '9000000022', password: 'secret4' },
-  });
-  assert.equal(blocked.status, 403);
-  assert.match(blocked.data.error, /suspended/i);
-  assert.equal((await req('/api/student/signin', {
-    method: 'POST', body: { libraryId: accountD.id, studentId: 'STU-001', mobile: '9822222222' },
-  })).status, 401);
-  assert.ok(!(await req('/api/libraries')).data.libraries.some((l) => l.id === accountD.id));
-
-  const reactivated = await req(`/api/admin/libraries/${accountD.id}/reactivate`, {
-    method: 'POST', cookie: adminCookie, body: {},
-  });
-  assert.equal(reactivated.data.approvalStatus, 'approved');
+  assert.equal((await req('/api/workspace', { cookie: cookieD })).status, 200); // session alive
   const login = await req('/api/auth/signin', {
     method: 'POST', body: { identifier: '9000000022', password: 'secret4' },
   });
   assert.equal(login.status, 200);
   cookieD = login.cookie;
+  assert.ok((await req('/api/libraries')).data.libraries.some((l) => l.id === accountD.id));
+  const reactivated = await req(`/api/admin/libraries/${accountD.id}/reactivate`, {
+    method: 'POST', cookie: adminCookie, body: {},
+  });
+  assert.equal(reactivated.data.approvalStatus, 'approved');
 });
 
 test('v2 integrations: honest 503 when not configured, nothing simulated', async () => {
@@ -1636,4 +1595,18 @@ test('HML Library: branches, lockers, enquiries, focus timer, biometric config',
   });
   assert.equal(focus.status, 201);
   assert.equal(focus.data.focusSessions.length, 2);
+});
+
+test('frontend: no admin login/panel/approval text (single-library)', () => {
+  const fs = require('node:fs'); const path = require('node:path');
+  for (const f of ['public/index.html', 'public/app.js', 'public/styles.css']) {
+    const text = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    assert.ok(!/admin/i.test(text), f + ' must not mention admin');
+    assert.ok(!/approval/i.test(text), f + ' must not mention approval');
+  }
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public/index.html'), 'utf8');
+  assert.match(html, /Account bante hi dashboard khul jayega/);
+  const css = fs.readFileSync(path.join(__dirname, '..', 'public/styles.css'), 'utf8');
+  assert.match(css, /overflow-x:clip/);
+  assert.match(css, /backdrop-filter:none!important/);
 });

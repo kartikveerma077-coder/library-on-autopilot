@@ -88,7 +88,7 @@
     </form>
 
     <form id="forgotForm" class="auth-form hidden">
-      <h2 class="admin-title">Reset Password</h2>
+      <h2 class="form-title">Reset Password</h2>
       <p class="hint">Enter your registered mobile or email. A reset link/code can only be sent if email/SMS is configured on the server — if it is not, you will see that clearly here.</p>
       <label><span>Mobile Number or Email</span>
         <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
@@ -97,7 +97,7 @@
     </form>
 
     <form id="resetConfirmForm" class="auth-form hidden">
-      <h2 class="admin-title">Naya Password Banao</h2>
+      <h2 class="form-title">Naya Password Banao</h2>
       <p class="hint">Email link se aaye ho. Naya password banao, phir sign in karo.</p>
       <label><span>New Password (min 6)</span>
         <input name="newPassword" type="password" autocomplete="new-password" required minlength="6"></label>
@@ -121,7 +121,7 @@
       <label><span data-i18n="confirmPassword">Confirm Password</span>
         <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6"></label>
       <button class="primary" type="submit" data-i18n="signUpBtn">Account Banao aur Shuru Karo</button>
-      <p class="hint">Account banane ke baad admin approval zaroori hai — approval ke baad hi sign in hoga. (Admin approval is required before you can sign in.)</p>
+      <p class="hint">Account bante hi dashboard khul jayega — koi wait nahi. Ye app ek hi library ke liye hai.</p>
     </form>
 
     <form id="studentForm" class="auth-form hidden">
@@ -137,52 +137,6 @@
       <p class="hint" data-i18n="studentHint">Your Student ID is given by your library owner (e.g. STU-001).</p>
     </form>
 
-    <form id="adminForm" class="auth-form hidden">
-      <h2 id="adminFormTitle" class="admin-title">Admin Login</h2>
-      <p class="hint" id="adminFormHint"></p>
-      <label id="adminSetupCodeField" class="hidden"><span>One-time Setup Code</span>
-        <input name="setupCode" autocomplete="off" placeholder="Code from server settings"></label>
-      <label><span id="adminPasswordLabel">Admin Password</span>
-        <input name="password" type="password" autocomplete="current-password" required></label>
-      <label id="adminConfirmField" class="hidden"><span>Confirm Admin Password</span>
-        <input name="confirmPassword" type="password" autocomplete="new-password"></label>
-      <label id="adminMfaField" class="hidden"><span>🔐 Authenticator Code (MFA)</span>
-        <input name="mfaCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code"></label>
-      <button class="primary" type="submit" id="adminSubmitBtn">Admin Login</button>
-      <p class="hint"><button type="button" id="adminBackBtn" class="link-btn">← Back to Sign In</button></p>
-    </form>
-    <p class="admin-entry"><button type="button" id="adminLoginBtn" class="link-btn">Admin Login</button></p>
-  </div>
-</main>
-
-<!-- ============ ADMIN PANEL ============ -->
-<main id="adminView" class="app-shell hidden">
-  <aside class="sidebar" aria-label="Admin navigation">
-    <div class="side-brand">🛡️ <strong>Admin Panel</strong><span>HML Library</span></div>
-    <nav class="sidenav" id="adminNav">
-      <button type="button" data-admin-section="overview" class="active">📊 Overview</button>
-      <button type="button" data-admin-section="pending">⏳ Pending <span id="adminPendingCount" class="badge pending hidden"></span></button>
-      <button type="button" data-admin-section="libraries">🏛️ Libraries</button>
-      <button type="button" data-admin-section="plans">💎 Plans</button>
-      <button type="button" data-admin-section="announcements">📣 Announcements</button>
-      <button type="button" data-admin-section="complaints">💬 Complaints / Support</button>
-      <button type="button" data-admin-section="audit">🧾 Audit / Login Activity</button>
-      <button type="button" data-admin-section="platform">⚙️ Platform &amp; Branding</button>
-      <button type="button" data-admin-section="integrations">🔌 Integrations</button>
-      <button type="button" data-admin-section="security">🔐 Security / MFA</button>
-    </nav>
-  </aside>
-  <div class="main-col">
-    <header class="topbar">
-      <div><strong>Admin Panel</strong> <span class="muted">· HML Library</span></div>
-      <div class="topbar-right">
-        <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
-        <button id="adminRefresh" class="ghost" type="button">↻ Refresh</button>
-        <button id="adminSignOut" class="ghost" type="button">Admin Sign Out</button>
-      </div>
-    </header>
-    <p id="adminMsg" class="hidden page-msg" role="status"></p>
-    <section class="page" id="adminContent" aria-live="polite"></section>
   </div>
 </main>
 

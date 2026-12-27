@@ -33,7 +33,6 @@ label.check span{margin:0}
   padding:.35rem .7rem;font-size:.85rem;font-weight:600;text-decoration:none;display:inline-block}
 html[data-theme="dark"] .small-btn{color:#7dd3fc}
 .danger-btn{background:var(--surface2);border:1px solid #fca5a5;color:var(--red);border-radius:.5rem;padding:.35rem .7rem;font-size:.85rem;font-weight:600}
-.approve-btn{background:var(--surface2);border:1px solid #86efac;color:var(--green);border-radius:.5rem;padding:.35rem .7rem;font-size:.85rem;font-weight:700}
 .icon-btn{padding:.3rem .6rem}
 .error{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:.7rem;border-radius:.6rem}
 .ok{background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;padding:.7rem;border-radius:.6rem}
@@ -64,10 +63,9 @@ html[data-theme="dark"] .auth-wrap{background:linear-gradient(135deg,#0b1220,#17
 .tabs{display:flex;gap:.4rem;background:var(--surface2);border:1px solid var(--line);border-radius:.8rem;padding:.3rem}
 .tab{flex:1;border:0;background:transparent;padding:.6rem .3rem;border-radius:.6rem;font-weight:600;font-size:.88rem;color:var(--muted)}
 .tab.active{background:var(--surface);color:var(--primary);box-shadow:0 2px 8px rgba(15,23,42,.12)}
-.admin-entry{text-align:center;margin:1rem 0 0}
 .link-btn{background:none;border:0;color:var(--muted);font-size:.88rem;text-decoration:underline;padding:.2rem}
 .link-btn:hover{color:var(--primary)}
-.admin-title{text-align:center;margin:.4rem 0 .2rem}
+.form-title{text-align:center;margin:.4rem 0 .2rem}
 
 /* App shell / sidebar */
 .app-shell{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}
@@ -115,8 +113,8 @@ th,td{text-align:left;padding:.6rem .5rem;border-bottom:1px solid var(--line);fo
 .badge.girl,.badge.female{background:#dbeafe;color:#1d4ed8;border-color:#93c5fd}
 html[data-theme="dark"] .badge.boy{background:#450a0a;color:#fca5a5}
 html[data-theme="dark"] .badge.girl{background:#172554;color:#93c5fd}
-.badge.paid,.badge.approved,.badge.available,.badge.active,.badge.resolved{background:#dcfce7;color:#15803d;border-color:#86efac}
-.badge.due,.badge.rejected,.badge.suspended,.badge.inactive{background:#fee2e2;color:#b91c1c;border-color:#fca5a5}
+.badge.paid,.badge.available,.badge.active,.badge.resolved{background:#dcfce7;color:#15803d;border-color:#86efac}
+.badge.due,.badge.inactive{background:#fee2e2;color:#b91c1c;border-color:#fca5a5}
 .badge.pending,.badge.reserved,.badge.partial,.badge.open{background:#fef9c3;color:#854d0e;border-color:#fde047}
 .badge.free,.badge.unavailable,.badge.unknown{background:#e2e8f0;color:#475569;border-color:#cbd5e1}
 .badge.overdue{background:var(--red);color:#fff;border-color:var(--red)}
@@ -178,7 +176,6 @@ tr.duesoon-row{background:rgba(234,179,8,.1)}
 .owner-notice.paid{border-color:#bbf7d0;background:#f0fdf4;color:#052e16}
 .owner-notice h3{margin:.1rem 0 .4rem}
 .owner-notice p{margin:.3rem 0}
-.admin-fee-input{width:110px;display:inline-block;padding:.35rem .5rem}
 .notif-item{border:1px solid var(--line);border-radius:.8rem;padding:.8rem;margin:.5rem 0;background:var(--surface2)}
 .notif-item.unread{border-color:var(--secondary)}
 .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:.6rem 1.2rem}
@@ -466,8 +463,7 @@ html[data-theme="dark"] .seat.available .seat-assign-btn{background:#052e16;colo
 
 /* ===== Phone-first QA pass: easy on 360-430px, big tap targets ===== */
 input,select,textarea{font-size:16px} /* stops iOS Safari auto-zoom on focus */
-.small-btn,.danger-btn,.approve-btn{min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:.3rem}
-.ghost{min-height:40px}
+.small-btn,.danger-btn,.ghost{min-height:40px}
 .tab{min-height:48px}
 .chip{min-height:42px}
 .lang-btn{min-height:38px;padding:.45rem .95rem}
@@ -503,7 +499,7 @@ label.check input{width:22px;height:22px;flex:none}
   .tabs{gap:.25rem;padding:.25rem}
   .tab{font-size:.82rem;padding:.55rem .15rem}
   .auth-form .primary{min-height:54px;font-size:1.03rem}
-  #adminView .page,#studentView .page{padding-bottom:2rem}
+  #studentView .page{padding-bottom:2rem}
   .wa-queue-item{flex-direction:column}
   .wa-queue-side{align-items:stretch;width:100%}
   .wa-queue-side .small-btn,.wa-queue-side .danger-btn{width:100%}
@@ -525,7 +521,7 @@ label.check input{width:22px;height:22px;flex:none}
 }
 
 /* Phone QA round 2: actions always reachable, 44px taps */
-.small-btn,.danger-btn,.approve-btn,.ghost,.chip{min-height:44px}
+.small-btn,.danger-btn,.ghost,.chip{min-height:44px}
 .lang-btn{min-height:44px}
 .seat-move button{min-width:44px;min-height:44px}
 .icon-btn{min-width:44px;min-height:44px}
@@ -613,7 +609,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary)
 textarea{min-height:96px}
 input[type="checkbox"],input[type="radio"]{min-height:0;padding:0}
 label>span{font-size:.92rem;letter-spacing:.01em}
-button,.small-btn,.danger-btn,.approve-btn,.ghost,.chip,.lang-btn,.link-btn{min-height:44px}
+button,.small-btn,.danger-btn,.ghost,.chip,.lang-btn,.link-btn{min-height:44px}
 .primary{min-height:54px;padding:.85rem 1.6rem;border-radius:1rem;font-size:1.02rem;
   background:linear-gradient(135deg,var(--primary),var(--secondary) 130%);
   box-shadow:0 12px 26px rgba(29,78,216,.32),inset 0 1px 0 rgba(255,255,255,.35)}
@@ -827,9 +823,7 @@ html[data-theme="dark"] .auth-glow{background:radial-gradient(circle,rgba(56,189
 .modal-head h3{font-size:1.22rem;letter-spacing:-.01em}
 .modal .kv>div{background:var(--surface2);border:1px solid var(--line);
   border-radius:.95rem;padding:.75rem .9rem}
-.modal .actions .small-btn,.modal .actions .danger-btn,.modal .actions .approve-btn{
-  flex:1 1 auto;min-height:52px;border-radius:.95rem;font-size:.98rem}
-.modal-actions{gap:.7rem;bottom:-1.5rem}
+.modal .actions .small-btn,.modal .actions .danger-btn,.modal .actions .modal-actions{gap:.7rem;bottom:-1.5rem}
 .modal-actions .primary{min-height:56px;border-radius:1rem}
 .modal-actions .ghost{min-height:56px;border-radius:1rem}
 .owner-notice{border-radius:1.15rem;box-shadow:var(--shadow)}
@@ -846,7 +840,7 @@ tbody tr:hover{background:rgba(6,182,212,.06)}
 @media (max-width:860px){
   .page{padding:.85rem .75rem}
   #dashboardView .page{padding-bottom:8.5rem}
-  #adminView .page,#studentView .page{padding-bottom:2.5rem}
+  #studentView .page{padding-bottom:2.5rem}
   .card{padding:1.05rem .95rem}
   .today-card{padding:1.15rem 1rem}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
@@ -1062,3 +1056,37 @@ html[data-theme="dark"] .focus-clock{color:#5eead4}
 .focus-custom{display:inline-flex;gap:.4rem;align-items:center}.focus-custom input{width:110px}
 .focus-actions{justify-content:center}.focus-actions .primary{font-size:1.05rem;padding:.9rem 1.6rem}
 @media(max-width:860px){.sidebar{background:linear-gradient(90deg,#0b2545,#0f766e)}.hml-grid{grid-template-columns:1fr}.focus-custom input{width:96px}}
+
+/* ===== Single-library phone smoothness + graphics polish ===== */
+html,body{overflow-x:clip;max-width:100%}
+img,svg,video{max-width:100%}
+.kpi{border-top:4px solid var(--secondary)}
+.kpi:nth-child(2n){border-top-color:var(--gold)}
+.kpi:nth-child(3n){border-top-color:var(--primary)}
+.card{border-top:3px solid rgba(15,118,110,.35)}
+.hml-card,.notif-item,.insight{content-visibility:auto;contain-intrinsic-size:auto 160px}
+.seat{content-visibility:auto;contain-intrinsic-size:auto 138px}
+@media (max-width:860px){
+  /* Phone: no heavy blur, no infinite animations — smooth scroll/tap */
+  .topbar,.sidebar,.mobile-nav,.modal-backdrop,.card,.kpi,.modal,.install-banner,.seat-sticky{
+    backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+  .auth-wrap,.brand h1,.today-card,.hero,.logo,.auth-glow::before,.auth-glow::after,
+  .progress>div,.wa-centre-cta,.seat.occupied-glow{animation:none!important}
+  .page{padding:.9rem .8rem calc(6rem + env(safe-area-inset-bottom))}
+  .topbar{padding:.65rem .8rem}
+  .kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
+  .kpi{padding:.8rem}.kpi .value{font-size:1.3rem}
+  .card{padding:1rem .9rem;border-radius:1.1rem}
+  .toolbar>*{min-width:0}
+  .toolbar input,.toolbar select{flex:1 1 140px}
+  .table-wrap{max-width:100%;overflow-x:auto}
+  .auth-wrap{padding:1rem .8rem}
+  .auth-card{padding:1.1rem 1rem 1.4rem;border-radius:1.25rem}
+  button,.small-btn,.chip,.tab,.mobile-nav button,.sidenav button{
+    transition:transform .14s ease,background-color .14s ease,color .14s ease,border-color .14s ease}
+}
+@media (max-width:380px){
+  .kpis{gap:.55rem}.kpi{padding:.7rem}.kpi .value{font-size:1.15rem}
+  .page h2{font-size:1.25rem}
+  .tabs .tab{font-size:.82rem;padding:.6rem .15rem}
+}

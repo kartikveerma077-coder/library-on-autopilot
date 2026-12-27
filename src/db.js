@@ -27,8 +27,8 @@ const path = require('node:path');
 //   deleteAdminSessionsExcept(tokenHash)
 //   listAccountsForAdmin()            -> [account + studentCount]
 //   deleteAccount(accountId)          -> boolean (cascades sessions/workspace)
-//   updateAccountApproval(id, status) -> account|null ('pending'|'approved'|'rejected';
-//                                        non-approved also kills owner sessions)
+//   updateAccountApproval(id, status) -> account|null (legacy/dormant;
+//                                        never blocks sign-in)
 //   updateMonthlyFee(id, amount)      -> account|null (admin-set platform fee)
 //   getFeePayment(id, month)          -> {month, amount, paidAt}|null ('YYYY-MM')
 //   setFeePayment(id, month, amount, paid)
@@ -43,12 +43,12 @@ const path = require('node:path');
 //   createPasswordReset(r) / getPasswordReset(tokenHash) / usePasswordReset(tokenHash)
 //   updateAdminMfa({mfaSecret, mfaEnabled, recoveryCodeHashes})
 //   deleteAccountSessions(accountId)  (owner sessions; used after reset)
-// Approval statuses: 'pending' | 'approved' | 'rejected' | 'suspended'.
-// Non-approved kills owner AND student sessions.
+// Legacy approval statuses may exist in old rows, but this is a
+// single-library app: they never block owner/student sign-in and
+// never kill sessions.
 //
 // Approval: accounts created before this feature (or inserted without an
-// approvalStatus) default to 'approved' so existing owners are never locked
-// out. Only new signups pass approvalStatus:'pending' explicitly.
+// approvalStatus) default to 'approved'; new signups are approved too.
 //
 // Production uses Postgres (DATABASE_URL). Local dev without DATABASE_URL
 // uses a JSON file. Tests use the in-memory adapter.
@@ -105,9 +105,7 @@ class MemoryAdapter {
     return a ? { ...a } : null;
   }
   async listLibraries() {
-    // Student Portal only lists admin-approved libraries.
     return [...this.accounts.values()]
-      .filter((a) => (a.approvalStatus || 'approved') === 'approved')
       .map((a) => ({ id: a.id, libraryName: a.libraryName }))
       .sort((x, y) => x.libraryName.localeCompare(y.libraryName));
   }
@@ -116,10 +114,6 @@ class MemoryAdapter {
     if (!a) return null;
     a.approvalStatus = status;
     a.approvalUpdatedAt = new Date().toISOString();
-    if (status !== 'approved') {
-      for (const [k, v] of [...this.sessions]) if (v.accountId === accountId) this.sessions.delete(k);
-      for (const [k, v] of [...this.studentSessions]) if (v.accountId === accountId) this.studentSessions.delete(k);
-    }
     return { ...a };
   }
   async updateAccountPlan(accountId, { planId, subscriptionStatus, monthlyFee } = {}) {
@@ -517,9 +511,8 @@ class PgAdapter {
     return this.rowToAccount(rows[0]);
   }
   async listLibraries() {
-    // Student Portal only lists admin-approved libraries.
     const { rows } = await this.pool.query(
-      "SELECT id, library_name FROM accounts WHERE approval_status = 'approved' ORDER BY library_name ASC");
+      "SELECT id, library_name FROM accounts ORDER BY library_name ASC");
     return rows.map((r) => ({ id: r.id, libraryName: r.library_name }));
   }
   async updateAccountApproval(accountId, status) {
@@ -527,10 +520,6 @@ class PgAdapter {
       'UPDATE accounts SET approval_status = $1, approval_updated_at = now() WHERE id = $2 RETURNING *',
       [status, accountId]);
     if (!rows[0]) return null;
-    if (status !== 'approved') {
-      await this.pool.query('DELETE FROM sessions WHERE account_id = $1', [accountId]);
-      await this.pool.query('DELETE FROM student_sessions WHERE account_id = $1', [accountId]);
-    }
     return this.rowToAccount(rows[0]);
   }
   async updateAccountPlan(accountId, { planId, subscriptionStatus, monthlyFee } = {}) {

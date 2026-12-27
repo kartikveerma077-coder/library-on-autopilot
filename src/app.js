@@ -125,26 +125,18 @@ function createApp({ db, env = process.env } = {}) {
     }
     const account = await db.getAccountById(session.accountId);
     if (!account) { fail(res, 401, 'Session expired. Please sign in again.'); return null; }
-    if (!isApproved(account)) {
-      fail(res, 403, approvalMessage(account));
-      return null;
-    }
     return account;
   }
 
-  // Accounts registered before admin approval existed have no status and
-  // count as approved, so existing owners are never locked out.
+  // Single-library app: there is no approval gate. Any legacy
+  // approvalStatus value (pending/rejected/suspended) is ignored for
+  // sign-in so the one library owner is never locked out.
   function approvalStatusOf(a) {
     return ['pending', 'approved', 'rejected', 'suspended'].includes(a && a.approvalStatus)
       ? a.approvalStatus : 'approved';
   }
-  function isApproved(a) { return approvalStatusOf(a) === 'approved'; }
-  function approvalMessage(a) {
-    const status = approvalStatusOf(a);
-    if (status === 'rejected') return 'Your account was not approved by the admin. Please contact the admin.';
-    if (status === 'suspended') return 'Your library account is suspended by the admin. Please contact the admin.';
-    return 'Your account is waiting for admin approval. You can sign in after the admin approves your library.';
-  }
+  function isApproved(a) { return Boolean(a); } // no approval gate in single-library mode
+  function approvalMessage(a) { return 'Please sign in again.'; }
 
   /* Audit + login events: identifiers are masked, secrets never logged.
      Logging must never break the request it describes. */
@@ -394,7 +386,7 @@ function createApp({ db, env = process.env } = {}) {
   function publicAccount(a) {
     return {
       id: a.id, libraryName: a.libraryName, ownerName: a.ownerName, mobile: a.mobile,
-      approvalStatus: approvalStatusOf(a),
+      approvalStatus: 'approved',
       planId: a.planId || null,
       subscriptionStatus: a.subscriptionStatus || 'active',
       monthlyFee: Number(a.monthlyFee) || 0,
@@ -680,9 +672,8 @@ function createApp({ db, env = process.env } = {}) {
       id: newId(), libraryName, ownerName, mobile,
       email: emailRaw || null,
       passwordHash: await hashPassword(password),
-      // New owners cannot log in until the admin approves them. Owners who
-      // registered before this feature default to 'approved' in storage.
-      approvalStatus: 'pending',
+      // Single-library app: account is usable immediately, no approval.
+      approvalStatus: 'approved',
       monthlyFee: 0,
       createdAt: new Date().toISOString(),
     };
@@ -695,14 +686,16 @@ function createApp({ db, env = process.env } = {}) {
     }
     await db.saveWorkspace(created.id, defaultWorkspace(created));
     await audit('owner.signup', 'owner', created.id, { libraryName });
-    await loginEvent('owner', mobile, false, 'signup-pending-approval', created.id);
-    // No session is started: the owner must wait for admin approval.
+    await loginEvent('owner', mobile, true, 'signup', created.id);
+    // Auto sign-in: dashboard khul jayega, koi approval wait nahi.
+    const cookie = await startOwnerSession(req, res, created, true);
     return sendJson(res, 201, {
-      pending: true,
-      approvalStatus: 'pending',
-      message: 'Account created. Admin approval ke baad aap sign in kar sakenge. (You can sign in after the admin approves your library.)',
+      ok: true,
+      pending: false,
+      approvalStatus: 'approved',
+      message: 'Account ban gaya — dashboard khul raha hai.',
       account: publicAccount(created),
-    });
+    }, { 'Set-Cookie': cookie });
   }
 
   async function handleSignin(req, res) {
@@ -719,11 +712,6 @@ function createApp({ db, env = process.env } = {}) {
     if (!account || !(await verifyPassword(password, account.passwordHash))) {
       await loginEvent('owner', identifier, false, 'bad-credentials', account ? account.id : null);
       return fail(res, 401, 'Mobile/Email or Password is incorrect.');
-    }
-    // Approval status is only revealed after the correct password.
-    if (!isApproved(account)) {
-      await loginEvent('owner', identifier, false, `blocked-${approvalStatusOf(account)}`, account.id);
-      return fail(res, 403, approvalMessage(account));
     }
     await loginEvent('owner', identifier, true, '', account.id);
     const cookie = await startOwnerSession(req, res, account, Boolean(body.keepSignedIn));

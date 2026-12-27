@@ -3,7 +3,7 @@
    Sirf app shell/static cache hota hai taaki app jaldi khule.
    API/auth/workspace data KABHI cache nahi hota — data hamesha server se,
    taaki website aur phone app me same fresh data dikhe. */
-const CACHE = 'hml-shell-v2';
+const CACHE = 'hml-shell-v3';
 const SHELL = [
   '/',
   '/index.html',

@@ -1,11 +1,11 @@
 # HML Library
 
-Real multi-tenant study-library management SaaS. Owners create an account
+Study-library management app for ONE separate library. The owner creates an account
 (mobile number + optional email + password), manage branches, seats, shifts, students, lockers, enquiries,
 fees, attendance, finance and student focus sessions, and students log in to the Student Portal with their
 library + Student ID (e.g. `STU-001`) + registered mobile number.
 
-This is **not a demo**: accounts, sessions, and all tenant data are stored
+This is **not a demo**: accounts, sessions, and all library data are stored
 server-side in Postgres. Passwords are hashed with scrypt; session cookies
 are httpOnly and only token hashes are stored in the database. There is no
 demo account and no seeded data — every library starts empty.
@@ -25,7 +25,7 @@ demo account and no seeded data — every library starts empty.
 
 - Node.js ≥ 20, no web framework (built-in `http` server)
 - Postgres via the `pg` driver (`DATABASE_URL`) — accounts, owner sessions,
-  student sessions, and per-tenant workspace JSONB
+  student sessions, and workspace JSONB
 - Vanilla HTML/CSS/JS frontend served by the same app
 - Tests: built-in `node:test` against an in-memory adapter
 
@@ -73,16 +73,9 @@ otherwise Render adds a short suffix) plus a Postgres database, with
    (`autoDeploy`).
 3. Open the web service in the Render Dashboard and copy its URL
    (top of the service page) — that's the link you share.
-4. **Admin setup code:** Render generated `ADMIN_SETUP_CODE` for you.
-   Read it once from the web service's **Environment** tab in the Render
-   Dashboard, then on your own device open the site → **Admin Login** →
-   **Admin Setup**, enter that code, and create your admin password
-   (see **Admin login** below). Do this before sharing the link. Never
-   share the setup code with anyone.
-5. Go to **Naya Account Banao** and create your library account. New owners
-   are **pending** until the admin approves them in the Admin Panel — only
-   then can they sign in. (Owners who registered before this feature stay
-   approved automatically.) After approval, start adding students; each
+4. Go to **Naya Account Banao** and create your library account. The
+   dashboard opens immediately — there is no approval wait. Then start
+   adding students; each
    student automatically gets a Student ID (`STU-001`, `STU-002`, …) for
    the Student Portal.
 
@@ -115,9 +108,6 @@ otherwise Render adds a short suffix) plus a Postgres database, with
    - `DATABASE_URL` = the Postgres **Internal Database URL** from step 2
      (or use **Add from Database** to link it automatically)
    - `NODE_ENV` = `production`
-   - `ADMIN_SETUP_CODE` = a strong random code of 16+ characters
-     (e.g. output of `openssl rand -hex 24`). Required before the admin
-     account can be set up; see **Admin login** below.
    - Do **not** set `PORT` — Render provides it.
 5. Click **Create Web Service**. Render builds, starts the app, and the app
    creates its tables automatically on first boot.
@@ -136,7 +126,6 @@ See `.env.example`. Summary:
 | `PORT` | No (Render sets it) | HTTP port, default 3000 |
 | `NODE_ENV` | Set `production` on Render | Secure cookies, HSTS, requires `DATABASE_URL` |
 | `LOCAL_DATA_FILE` | No | Local-dev JSON storage path override |
-| `ADMIN_SETUP_CODE` | Production: yes, before admin setup | One-time code to create the admin password; must be 16+ characters in production |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Optional | Razorpay order creation; without both, online payment returns honest 503 |
 | `RAZORPAY_WEBHOOK_SECRET` | Optional | Reserved for Razorpay webhook verification |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Optional | Email password-reset delivery via Resend; without both, reset returns honest 503 |
@@ -145,57 +134,17 @@ See `.env.example`. Summary:
 
 No secrets are committed to the repo.
 
-## Admin login
+## Single-library mode (no admin approval)
 
-The site owner (admin) can see and remove any library owner who signed up,
-from their own device:
-
-1. Set `ADMIN_SETUP_CODE` in the server environment (Render → Environment)
-   to a strong random value of **16+ characters**. In production, admin
-   setup is refused until this is set. Locally (non-production) the
-   dev-only default setup code is `dev-admin-setup` if the variable is unset.
-2. Open the website and tap the discreet **Admin Login** link at the bottom
-   of the login card. First time it shows **Admin Setup**: enter the
-   one-time setup code and create an admin password (min 8 characters).
-   Setup is then permanently disabled — nobody can set it up again.
-3. After that, **Admin Login** asks only for the admin password. The admin
-   session is a separate httpOnly cookie; signing in as admin on your
-   device reopens the panel automatically.
-4. The **Admin Panel** shows **Pending Approvals** first: new library
-   owners cannot sign in until you tap **Approve**; **Reject** blocks their
-   login (sessions are killed, the library leaves the Student Portal list,
-   and you can still approve or remove them later). Owners registered
-   before this feature default to approved, so nobody existing is locked
-   out.
-5. For each approved owner you can set a **monthly platform fee**, see the
-   current month's due/paid status, **Mark Paid/Unpaid**, and tap
-   **Notify Owner** to send an in-app fee notification (the owner sees a
-   banner on their dashboard; last-notified/read status is shown in the
-   panel). A WhatsApp (`wa.me`) shortcut to the owner is included.
-6. The panel also lists every library (library, owner, mobile, masked
-   email, student count, status, joined date) with search. **Remove** (with
-   confirmation) deletes that owner's account, workspace and sessions
-   permanently. Admin password can be changed inside the panel.
-
-Owner email/Gmail addresses are hidden: they never appear in the Student
-Portal library list, any owner/student API response, or page metadata/share
-text, and the admin list only shows a masked form like `a***@gmail.com`.
+This app is for one separate library. There is no admin login, no admin
+setup code to enter, and no approval wait: creating an account signs the
+owner straight into the dashboard. Legacy accounts with an old
+pending/rejected/suspended status are never locked out by that status.
+Owner email/Gmail addresses are hidden from the Student Portal list and
+from owner/student API responses.
 
 ## Features
 
-### Super Admin
-- One-time setup-code-gated admin password, optional TOTP MFA (authenticator
-  app) with one-time recovery codes, admin sessions on any device.
-- Pending owner approvals (Approve/Reject), suspend/reactivate, permanent
-  remove; existing owners from before approval existed stay approved.
-- All libraries with student/seat counts, subscription plan/status and
-  monthly platform fee; set fee, mark month paid/unpaid, notify owner
-  in-app (WhatsApp `wa.me` shortcut included).
-- Subscription plans (create/edit, assign to a library — sets its monthly
-  fee), announcements to all approved owners, platform overview/revenue
-  from real owner-fee payments, complaints/support aggregation, audit log
-  and login-activity views, platform branding/settings, integration
-  configuration status. Owner emails are masked in admin, hidden elsewhere.
 
 ### Library Owner
 - Auth: Sign In (mobile *or* email), Create Account, keep-signed-in,
@@ -238,7 +187,7 @@ text, and the admin list only shows a masked form like `a***@gmail.com`.
   printable receipts, attendance, broadcasts/notifications, chat/complaint
   messages with history, pro-rata calculator, Razorpay order button when
   configured (honest credentials-needed message otherwise).
-  Pending/rejected/suspended libraries and inactive students are blocked.
+  Inactive students are blocked.
 
 ### Languages
 EN / Hindi / Hinglish toggle on the login screen (Hinglish default;
@@ -293,7 +242,7 @@ The server never sends a WhatsApp message itself.
 
 All migrations run automatically and idempotently on boot
 (`CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`): account
-plan/subscription columns, admin MFA columns, notification type/title, and
+plan/subscription columns, notification type/title, and
 `platform_settings`, `audit_log`, `login_events`, `password_resets`
 tables. Legacy accounts default to `approved`/`active` (no lockout) and
 legacy workspaces migrate to schema v2 on first read (seat layout/shifts
@@ -301,12 +250,9 @@ generated, student fields defaulted). No manual SQL is needed. Back up
 Neon before major deploys as usual; in-app JSON backup/restore is per
 library.
 
-> Deployment note: `api/index.js` and `vercel.json` live only on the
-> GitHub `real-fullstack-website` branch (added during Vercel setup) and
-> are not in this folder — do not delete them when pushing; they delegate
-> to `src/app.js`. If `vercel.json` still contains a cron entry for the
-> old reminder sender, remove that `crons` entry — simple WhatsApp has
-> no server sender and needs no cron job.
+> Deployment note: `api/index.js` and `vercel.json` delegate to
+> `src/app.js` on Vercel — do not delete them when pushing. Simple
+> WhatsApp has no server sender and needs no cron job.
 
 ## Known limitations
 
@@ -315,7 +261,7 @@ library.
   their honest-503 paths. Simple WhatsApp needs no credentials: the owner
   taps the green button and taps Send inside WhatsApp.
 - Postgres adapter parity is test-asserted against the in-memory adapter;
-  smoke-test on Neon after deploy (login, workspace save, admin panel).
+  smoke-test on Neon after deploy (login, workspace save, student portal).
 - One owner account per library; staff/sub-accounts are not supported yet.
-- Student Portal library dropdown lists approved library names only
+- Student Portal library dropdown lists library names only
   (no contact details) so students can find their library.

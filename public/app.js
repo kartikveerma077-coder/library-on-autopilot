@@ -60,14 +60,6 @@ let studentBranchFilter = '';
 let attendanceDate = today();
 let financeMonth = thisMonth();
 let selectedConversationId = null;
-let adminSection = 'overview';
-let adminLibraries = [];
-let adminOverview = null;
-let adminSettings = null;
-let adminPlans = [];
-let adminAudit = [];
-let adminComplaints = [];
-let adminSearchQ = '';
 
 /* ---------- theme / language ---------- */
 function applyTheme() {
@@ -145,7 +137,6 @@ function showView(name) {
   $('#authView').classList.toggle('hidden', name !== 'auth');
   $('#studentView').classList.toggle('hidden', name !== 'student');
   $('#dashboardView').classList.toggle('hidden', name !== 'dashboard');
-  $('#adminView').classList.toggle('hidden', name !== 'admin');
 }
 function download(filename, content, type) {
   const a = document.createElement('a');
@@ -814,7 +805,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal
 
 /* ---------- auth tabs ---------- */
 function showAuthForm(which) {
-  ['signinForm', 'signupForm', 'studentForm', 'adminForm', 'forgotForm', 'resetConfirmForm'].forEach((id) =>
+  ['signinForm', 'signupForm', 'studentForm', 'forgotForm', 'resetConfirmForm'].forEach((id) =>
     $('#' + id).classList.toggle('hidden', id !== which));
   $$('.tab').forEach((t) => t.classList.toggle('active',
     (which === 'signinForm' && t.dataset.tab === 'signin') ||
@@ -868,12 +859,12 @@ $('#forgotForm').addEventListener('submit', async (e) => {
     });
     // Only claim what the server actually said — no fake success.
     if (data.message) showAuthOk(data.message);
-    else if (data.configured === false || data.credentialsNeeded) showAuthError('Password reset email/SMS is not configured on this server yet. Please contact the admin.');
+    else if (data.configured === false || data.credentialsNeeded) showAuthError('Password reset email/SMS is not configured on this server yet.');
     else showAuthOk('Reset request accepted by the server. Check your email/SMS if it is configured for your account.');
   } catch (err) {
     const needsConfig = err.status === 503 || /config|credential|not configured|email|sms|provider/i.test(err.message);
     showAuthError(needsConfig
-      ? 'Password reset cannot be sent yet: email/SMS credentials are not configured on the server. Please contact the admin to reset your password. (' + err.message + ')'
+      ? 'Password reset cannot be sent yet: email/SMS credentials are not configured on the server. (' + err.message + ')'
       : err.message);
   } finally { btn.disabled = false; }
 });
@@ -912,12 +903,6 @@ $('#signupForm').addEventListener('submit', async (e) => {
         email: fd.get('email'), password: fd.get('password'), confirmPassword: fd.get('confirmPassword'),
       },
     });
-    if (data.pending) {
-      e.target.reset();
-      showAuthForm('signinForm');
-      showAuthOk(data.message || 'Account created. You can sign in after the admin approves your library.');
-      return;
-    }
     account = data.account;
     await enterOwnerDashboard();
   } catch (err) { showAuthError(err.message); } finally { btn.disabled = false; }
@@ -931,40 +916,15 @@ $('#signOutBtn').addEventListener('click', async () => {
 
 /* ---------- owner notices / notifications / integrations ---------- */
 async function loadOwnerNotices() {
-  try { ownerNotices = await api('/api/owner/notices'); } catch { ownerNotices = null; }
-  try {
-    const data = await api('/api/owner/notifications');
-    ownerNotifications = data.notifications || data.items || (Array.isArray(data) ? data : []);
-  } catch { ownerNotifications = []; }
+  ownerNotices = null; ownerNotifications = [];
   renderOwnerNotice();
 }
 function renderOwnerNotice() {
   const el = $('#ownerNotice');
-  if (!el) return;
+  if (el) el.innerHTML = '';
   const wsUnread = workspace ? workspace.notifications.filter((n) => !n.read).length : 0;
-  const apiUnread = ownerNotifications.filter((n) => !(n.read || n.readAt)).length;
   const notifBtn = $('#notifNavBtn');
-  if (notifBtn) notifBtn.textContent = `🔔 Notifications${wsUnread + apiUnread ? ` (${wsUnread + apiUnread})` : ''}`;
-  if (!ownerNotices || (!ownerNotices.feeDue && !(ownerNotices.notifications || []).length)) { el.innerHTML = ''; return; }
-  const n = ownerNotices;
-  const latest = (n.notifications || [])[0];
-  const dueLine = n.feeDue
-    ? `<p><span class="badge due">Monthly Fee Due</span> <strong>₹${esc(n.monthlyFee)}</strong> for ${esc(n.currentMonth)} — please pay the admin.</p>`
-    : (n.monthlyFee > 0 ? `<p><span class="badge paid">✓ Monthly Fee Paid</span> ₹${esc(n.monthlyFee)} for ${esc(n.currentMonth)}</p>` : '');
-  el.innerHTML = `<div class="owner-notice ${n.feeDue ? '' : 'paid'}">
-      <h3>🔔 Admin Notification ${n.unreadCount ? `<span class="badge due">${esc(n.unreadCount)} new</span>` : ''}</h3>
-      ${dueLine}
-      ${latest ? `<p>${esc(latest.message)}</p><p class="muted">${esc(String(latest.createdAt || '').slice(0, 10))}${latest.month ? ' · ' + esc(latest.month) : ''}</p>` : ''}
-      <div class="actions">
-        ${n.unreadCount ? '<button type="button" class="small-btn" id="noticeReadBtn">Mark as Read</button>' : ''}
-        <button type="button" class="small-btn" id="noticeOpenBtn">Open Notifications Centre</button>
-      </div></div>`;
-  const readBtn = $('#noticeReadBtn');
-  if (readBtn) readBtn.addEventListener('click', async () => {
-    await api('/api/owner/notices/read', { method: 'POST' }).catch(() => {});
-    await loadOwnerNotices(); toastOk('Marked as read ✓');
-  });
-  $('#noticeOpenBtn').addEventListener('click', () => { section = 'notifications'; renderDashboard(); });
+  if (notifBtn) notifBtn.textContent = `🔔 Notifications${wsUnread ? ` (${wsUnread})` : ''}`;
 }
 async function loadIntegrations() {
   try { integrationsStatus = await api('/api/integrations/status'); }
@@ -3772,7 +3732,7 @@ function renderChat() {
           <p class="muted">${esc(studentName(selected))} (${esc(selected.studentId)}) · ${esc(selected.category)} ·
             <span class="badge ${selected.status === 'resolved' ? 'resolved' : 'open'}">${esc(selected.status)}</span></p>
           <div class="thread">${selected.messages.map((m) => {
-            const mine = ['owner', 'admin', 'library'].includes(String(m.sender || '').toLowerCase());
+            const mine = ['owner', 'library'].includes(String(m.sender || '').toLowerCase());
             return `<div class="bubble ${mine ? 'mine' : ''}">${esc(m.body)}
               <div class="meta">${esc(m.sender)} · ${esc(String(m.createdAt || '').slice(0, 16).replace('T', ' '))}</div></div>`;
           }).join('') || '<p class="muted">No messages yet.</p>'}</div>
@@ -3910,41 +3870,28 @@ function renderInsights() {
 /* ---------- notifications centre ---------- */
 function renderNotifications() {
   const wsNotifs = [...workspace.notifications].reverse();
-  const apiNotifs = [...ownerNotifications].reverse();
-  const adminNotifs = (ownerNotices && ownerNotices.notifications) || [];
-  const item = (n, source) => `<div class="notif-item ${n.read || n.readAt ? '' : 'unread'}">
-      <strong>${esc(n.title || (source === 'admin' ? '🔔 Admin Notification' : 'Notification'))}</strong>
+  const item = (n) => `<div class="notif-item ${n.read || n.readAt ? '' : 'unread'}">
+      <strong>${esc(n.title || 'Notification')}</strong>
       ${n.read || n.readAt ? '<span class="badge free">read</span>' : '<span class="badge due">new</span>'}
       <p>${esc(n.message || '')}</p>
-      <span class="muted">${esc(String(n.date || n.createdAt || '').slice(0, 16).replace('T', ' '))}${n.month ? ' · ' + esc(n.month) : ''}</span>
+      <span class="muted">${esc(String(n.date || n.createdAt || '').slice(0, 16).replace('T', ' '))}</span>
     </div>`;
   $('#dashboardContent').innerHTML = `
-    <h2>🔔 Notifications Centre</h2>
+    <h2>🔔 Notifications</h2>
     <div class="toolbar">
       <button type="button" class="small-btn" id="markAllReadBtn">✓ Mark All as Read</button>
       <button type="button" class="small-btn" id="refreshNotifsBtn">↻ Refresh</button>
     </div>
-    ${ownerNotices && ownerNotices.feeDue ? `<div class="owner-notice"><h3>Monthly Platform Fee Due</h3>
-      <p><strong>₹${esc(ownerNotices.monthlyFee)}</strong> for ${esc(ownerNotices.currentMonth)} — please pay the admin.</p></div>` : ''}
-    <div class="card"><h3>From Admin</h3>
-      ${adminNotifs.length ? adminNotifs.map((n) => item(n, 'admin')).join('') : '<p class="muted">No admin notifications.</p>'}
-    </div>
     <div class="card"><h3>Library Notifications</h3>
-      ${apiNotifs.length ? apiNotifs.map((n) => item(n, 'api')).join('') : ''}
-      ${wsNotifs.length ? wsNotifs.map((n) => item(n, 'workspace')).join('') : ''}
-      ${!apiNotifs.length && !wsNotifs.length ? '<p class="muted">No notifications yet. Broadcasts and system events will appear here.</p>' : ''}
+      ${wsNotifs.length ? wsNotifs.map(item).join('') : '<p class="muted">No notifications yet. Broadcasts and system events will appear here.</p>'}
     </div>`;
   $('#refreshNotifsBtn').addEventListener('click', async () => {
-    await loadOwnerNotices(); toastOk('Notifications refreshed ✓'); renderDashboard();
+    renderOwnerNotice(); toastOk('Notifications refreshed ✓'); renderDashboard();
   });
   $('#markAllReadBtn').addEventListener('click', async () => {
     workspace.notifications.forEach((n) => { n.read = true; });
-    await Promise.allSettled([
-      api('/api/owner/notifications/read', { method: 'POST', body: {} }),
-      api('/api/owner/notices/read', { method: 'POST', body: {} }),
-      saveWorkspace(),
-    ]);
-    await loadOwnerNotices();
+    await saveWorkspace();
+    renderOwnerNotice();
     toastOk('All notifications marked as read ✓');
     renderDashboard();
   });
@@ -4180,617 +4127,6 @@ function renderSettings() {
   });
 }
 
-/* ---------- admin auth (incl. MFA) ---------- */
-let adminSetupRequired = false;
-let adminMfaRequired = false;
-async function openAdminForm() {
-  showAuthError(''); showAuthOk('');
-  try {
-    const status = await api('/api/admin/status');
-    adminSetupRequired = Boolean(status.setupRequired);
-    if (status.signedIn) { await loadAdminPanel(); return; }
-  } catch { adminSetupRequired = false; }
-  showAuthForm('adminForm');
-  $('#adminFormTitle').textContent = adminSetupRequired ? 'Admin Setup' : 'Admin Login';
-  $('#adminFormHint').textContent = adminSetupRequired
-    ? 'First time only: enter the one-time setup code from the server settings and create your admin password.'
-    : 'Enter your admin password to manage all libraries.';
-  $('#adminSetupCodeField').classList.toggle('hidden', !adminSetupRequired);
-  $('#adminConfirmField').classList.toggle('hidden', !adminSetupRequired);
-  $('#adminMfaField').classList.toggle('hidden', !adminMfaRequired);
-  $('#adminPasswordLabel').textContent = adminSetupRequired ? 'Create Admin Password (min 8)' : 'Admin Password';
-  $('#adminSubmitBtn').textContent = adminSetupRequired ? 'Set Up Admin & Open Panel'
-    : adminMfaRequired ? 'Verify Code & Open Panel' : 'Admin Login';
-}
-$('#adminLoginBtn').addEventListener('click', openAdminForm);
-$('#adminBackBtn').addEventListener('click', () => { adminMfaRequired = false; showAuthForm('signinForm'); });
-$('#adminForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const fd = new FormData(e.target);
-  const btn = e.target.querySelector('button[type=submit]');
-  btn.disabled = true; showAuthError('');
-  try {
-    if (adminSetupRequired) {
-      if (fd.get('password') !== fd.get('confirmPassword')) throw new Error('Passwords do not match.');
-      await api('/api/admin/setup', {
-        method: 'POST',
-        body: { setupCode: fd.get('setupCode'), password: fd.get('password'), confirmPassword: fd.get('confirmPassword') },
-      });
-    } else {
-      const code = String(fd.get('mfaCode') || '').trim();
-      const data = await api('/api/admin/signin', {
-        method: 'POST',
-        body: { password: fd.get('password'), mfaCode: code, code, totp: code },
-      });
-      if (data && data.mfaRequired) {
-        adminMfaRequired = true;
-        $('#adminMfaField').classList.remove('hidden');
-        $('#adminSubmitBtn').textContent = 'Verify Code & Open Panel';
-        showAuthOk('🔐 MFA is enabled: enter the 6-digit code from your authenticator app, then tap Verify.');
-        $('#adminMfaField input').focus();
-        return;
-      }
-    }
-    adminMfaRequired = false;
-    e.target.reset();
-    await loadAdminPanel();
-  } catch (err) {
-    if ((err.data && err.data.mfaRequired) || /mfa|authenticator|totp|two.factor|2fa/i.test(err.message)) {
-      adminMfaRequired = true;
-      $('#adminMfaField').classList.remove('hidden');
-      $('#adminSubmitBtn').textContent = 'Verify Code & Open Panel';
-      showAuthError('🔐 Enter the 6-digit authenticator code (MFA) and tap Verify. ' + err.message);
-      $('#adminMfaField input').focus();
-    } else {
-      showAuthError(err.message);
-    }
-  } finally { btn.disabled = false; }
-});
-
-/* ---------- admin panel ---------- */
-$$('#adminNav button').forEach((b) => b.addEventListener('click', () => {
-  adminSection = b.dataset.adminSection;
-  renderAdmin();
-}));
-$('#adminRefresh').addEventListener('click', () => loadAdminPanel('Refreshed ✓').catch((err) => toastErr(err.message)));
-$('#adminSignOut').addEventListener('click', async () => {
-  await api('/api/admin/signout', { method: 'POST' }).catch(() => {});
-  adminLibraries = []; adminOverview = null; adminSettings = null;
-  adminPlans = []; adminAudit = []; adminComplaints = [];
-  showView('auth'); showAuthForm('signinForm');
-});
-function adminMsg(message, isError) {
-  const el = $('#adminMsg');
-  el.textContent = message || '';
-  el.className = message ? (isError ? 'error page-msg' : 'ok page-msg') : 'hidden page-msg';
-  if (message) (isError ? toastErr : toastOk)(message);
-}
-async function loadAdminPanel(message) {
-  const data = await api('/api/admin/libraries');
-  adminLibraries = data.libraries || [];
-  const [overview, settings, plans, audit, complaints] = await Promise.allSettled([
-    api('/api/admin/overview'),
-    api('/api/admin/settings'),
-    api('/api/admin/plans'),
-    api('/api/admin/audit'),
-    api('/api/admin/complaints'),
-  ]);
-  adminOverview = overview.status === 'fulfilled' ? (overview.value.overview || overview.value) : null;
-  adminSettings = settings.status === 'fulfilled' ? (settings.value.settings || settings.value) : null;
-  adminPlans = plans.status === 'fulfilled'
-    ? (plans.value.plans || (Array.isArray(plans.value) ? plans.value : []))
-    : ((adminSettings && adminSettings.plans) || (adminOverview && adminOverview.plans) || []);
-  adminAudit = audit.status === 'fulfilled'
-    ? (audit.value.audit || audit.value.entries || audit.value.log || (Array.isArray(audit.value) ? audit.value : [])) : [];
-  adminComplaints = complaints.status === 'fulfilled'
-    ? (complaints.value.complaints || complaints.value.items || (Array.isArray(complaints.value) ? complaints.value : [])) : [];
-  await loadIntegrations();
-  showView('admin');
-  adminMsg(message || '');
-  renderAdmin();
-}
-function adminStatusBadge(l) {
-  const s = l.approvalStatus || l.status || 'approved';
-  const labels = {
-    pending: '⏳ Pending Approval', rejected: '✕ Rejected', approved: '✓ Approved',
-    suspended: '⛔ Suspended', active: '✓ Active',
-  };
-  return `<span class="badge ${esc(s)}">${esc(labels[s] || s)}</span>`;
-}
-async function adminAction(pathName, body, doneMessage, method) {
-  try {
-    await api(pathName, { method: method || 'POST', body: body || {} });
-    await loadAdminPanel(doneMessage);
-    return true;
-  } catch (err) {
-    adminMsg(err.message, true);
-    return false;
-  }
-}
-function renderAdmin() {
-  $$('#adminNav button').forEach((b) => b.classList.toggle('active', b.dataset.adminSection === adminSection));
-  const pendingCount = adminLibraries.filter((l) => l.approvalStatus === 'pending').length;
-  const countEl = $('#adminPendingCount');
-  countEl.textContent = pendingCount ? String(pendingCount) : '';
-  countEl.classList.toggle('hidden', !pendingCount);
-  const renderers = {
-    overview: renderAdminOverview, pending: renderAdminPending, libraries: renderAdminLibraries,
-    plans: renderAdminPlans, announcements: renderAdminAnnouncements, complaints: renderAdminComplaints,
-    audit: renderAdminAudit, platform: renderAdminPlatform, integrations: renderAdminIntegrations,
-    security: renderAdminSecurity,
-  };
-  (renderers[adminSection] || renderAdminOverview)();
-}
-function adminLibraryActions(l) {
-  const id = esc(l.id);
-  const status = l.approvalStatus || 'approved';
-  return `<div class="actions">
-    ${status === 'pending' || status === 'rejected'
-      ? `<button type="button" class="approve-btn" data-admin-approve="${id}" data-name="${esc(l.libraryName)}">✓ Approve</button>` : ''}
-    ${status === 'pending'
-      ? `<button type="button" class="danger-btn" data-admin-reject="${id}" data-name="${esc(l.libraryName)}">✕ Reject</button>` : ''}
-    ${status === 'approved'
-      ? `<button type="button" class="danger-btn" data-admin-reject="${id}" data-name="${esc(l.libraryName)}">Block Login</button>
-         <button type="button" class="danger-btn" data-admin-suspend="${id}" data-name="${esc(l.libraryName)}">⛔ Suspend</button>` : ''}
-    ${status === 'suspended'
-      ? `<button type="button" class="approve-btn" data-admin-reactivate="${id}" data-name="${esc(l.libraryName)}">✓ Reactivate</button>` : ''}
-    <button type="button" class="danger-btn" data-admin-remove="${id}" data-name="${esc(l.libraryName)}" data-owner="${esc(l.ownerName)}">Remove</button>
-  </div>`;
-}
-function wireAdminLibraryActions() {
-  $$('[data-admin-approve]').forEach((b) => b.addEventListener('click', () =>
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.adminApprove)}/approve`, {},
-      `Approved "${b.dataset.name}". They can sign in now.`)));
-  $$('[data-admin-reject]').forEach((b) => b.addEventListener('click', () => {
-    if (!confirm(`Reject/block "${b.dataset.name}"? They will not be able to sign in. You can approve them again later.`)) return;
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.adminReject)}/reject`, {},
-      `Rejected "${b.dataset.name}". Their login is blocked.`);
-  }));
-  $$('[data-admin-suspend]').forEach((b) => b.addEventListener('click', () => {
-    if (!confirm(`Suspend "${b.dataset.name}"? The owner will be blocked until you reactivate them.`)) return;
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.adminSuspend)}/suspend`, {},
-      `Suspended "${b.dataset.name}".`);
-  }));
-  $$('[data-admin-reactivate]').forEach((b) => b.addEventListener('click', () =>
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.adminReactivate)}/reactivate`, {},
-      `Reactivated "${b.dataset.name}".`)));
-  $$('[data-admin-remove]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm(`Remove "${b.dataset.name}" (${b.dataset.owner})?\n\nTheir account, library and all students will be deleted. This cannot be undone.`)) return;
-    b.disabled = true;
-    await adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.adminRemove)}`, {},
-      `Removed "${b.dataset.name}".`, 'DELETE');
-  }));
-}
-function renderAdminOverview() {
-  const o = adminOverview || {};
-  const libs = adminLibraries;
-  const byStatus = (s) => libs.filter((l) => (l.approvalStatus || 'approved') === s).length;
-  const totalStudents = num(o.totalStudents ?? o.students) || libs.reduce((s, l) => s + num(l.studentCount), 0);
-  const totalSeats = num(o.totalSeats ?? o.seats) || libs.reduce((s, l) => s + num(l.seatCount ?? l.totalSeats), 0);
-  const expected = libs.reduce((s, l) => s + num(l.monthlyFee), 0);
-  const collected = num(o.revenueCollected ?? o.collected ?? o.monthlyRevenue)
-    || libs.filter((l) => l.feePaid).reduce((s, l) => s + num(l.monthlyFee), 0);
-  const due = Math.max(0, expected - libs.filter((l) => l.feePaid).reduce((s, l) => s + num(l.monthlyFee), 0));
-  const monthly = Array.isArray(o.monthly) ? o.monthly : (Array.isArray(o.revenueByMonth) ? o.revenueByMonth : []);
-  $('#adminContent').innerHTML = `
-    <h2>📊 Platform Overview</h2>
-    <div class="kpis">
-      ${kpiCard('Total Libraries', num(o.totalLibraries ?? o.libraries) || libs.length)}
-      ${kpiCard('Pending Approvals', byStatus('pending'))}
-      ${kpiCard('Approved / Active', byStatus('approved') + byStatus('active'))}
-      ${kpiCard('Suspended', byStatus('suspended'))}
-      ${kpiCard('Rejected', byStatus('rejected'))}
-      ${kpiCard('Total Students', totalStudents)}
-      ${kpiCard('Total Seats', totalSeats || '—')}
-      ${kpiCard('Monthly Fee Expected', '₹' + expected.toLocaleString('en-IN'))}
-      ${kpiCard('Collected This Month', '₹' + collected.toLocaleString('en-IN'))}
-      ${kpiCard('Platform Fee Due', '₹' + due.toLocaleString('en-IN'))}
-      ${kpiCard('Plans', adminPlans.length)}
-      ${kpiCard('Open Complaints', adminComplaints.filter((c) => c.status !== 'resolved').length)}
-    </div>
-    <div class="card"><h3>Revenue</h3>
-      ${monthly.length
-        ? barChart(monthly.map((m) => ({ label: m.month || m.label, value: num(m.revenue ?? m.amount ?? m.collected), color: '#16a34a' })),
-            { title: 'Monthly platform revenue' })
-        : barChart([
-            { label: 'Expected', value: expected, color: '#2563eb' },
-            { label: 'Collected', value: collected, color: '#16a34a' },
-            { label: 'Due', value: due, color: '#dc2626' },
-          ], { title: 'Platform fee expected vs collected vs due' })}
-      <p class="muted">${monthly.length ? 'Monthly platform revenue from the server.' : 'Computed from library monthly-fee data (server monthly series not available yet).'}</p>
-    </div>
-    <div class="card"><h3>Libraries by Status</h3>
-      ${barChart([
-        { label: '✓ Approved', value: byStatus('approved') + byStatus('active'), color: '#16a34a' },
-        { label: '⏳ Pending', value: byStatus('pending'), color: '#eab308' },
-        { label: '⛔ Suspended', value: byStatus('suspended'), color: '#dc2626' },
-        { label: '✕ Rejected', value: byStatus('rejected'), color: '#94a3b8' },
-      ], { title: 'Libraries by status' })}
-      <div class="toolbar">
-        <button type="button" class="small-btn" data-admin-go="pending">⏳ Review Pending</button>
-        <button type="button" class="small-btn" data-admin-go="libraries">🏛️ Manage Libraries</button>
-        <button type="button" class="small-btn" data-admin-go="plans">💎 Plans</button>
-      </div>
-    </div>`;
-  $$('[data-admin-go]').forEach((b) => b.addEventListener('click', () => { adminSection = b.dataset.adminGo; renderAdmin(); }));
-}
-function renderAdminPending() {
-  const pending = adminLibraries.filter((l) => l.approvalStatus === 'pending');
-  $('#adminContent').innerHTML = `
-    <h2>⏳ Pending Approvals (${pending.length})</h2>
-    <div class="card">
-      <p class="muted">New library owners cannot sign in until you approve them. Reject blocks their login (you can still approve or remove them later).</p>
-      ${pending.length ? tableWrap(`<table><tr><th>Library</th><th>Owner</th><th>Mobile</th><th>Email</th><th>Joined</th><th>Decision</th></tr>
-        ${pending.map((l) => `<tr><td><strong>${esc(l.libraryName)}</strong></td><td>${esc(l.ownerName)}</td>
-          <td>${esc(l.mobile)}</td><td>${esc(l.emailMasked || '—')}</td>
-          <td>${l.createdAt ? esc(String(l.createdAt).slice(0, 10)) : '—'}</td>
-          <td>${adminLibraryActions(l)}</td></tr>`).join('')}</table>`)
-        : '<p class="muted">No pending approvals. New owners will appear here.</p>'}
-    </div>`;
-  wireAdminLibraryActions();
-}
-function adminFeeCell(l) {
-  if ((l.approvalStatus || 'approved') !== 'approved') return '<span class="muted">—</span>';
-  const status = !(l.monthlyFee > 0)
-    ? '<span class="badge free">No fee set</span>'
-    : l.feePaid ? `<span class="badge paid">✓ Paid ${esc(l.currentMonth || '')}</span>`
-    : `<span class="badge due">Due ₹${esc(l.monthlyFee)} · ${esc(l.currentMonth || '')}</span>`;
-  const last = l.lastNotification
-    ? `<div class="muted">Last notified: ${esc(String(l.lastNotification.createdAt || '').slice(0, 10))}${l.lastNotification.readAt ? ' · read ✓' : ' · unread'}</div>`
-    : '<div class="muted">Not notified yet</div>';
-  return `${status}${last}
-    <div class="actions mt-sm">
-      <input class="admin-fee-input" type="number" min="0" step="any" inputmode="decimal" step="1" value="${esc(l.monthlyFee || '')}"
-        placeholder="₹/month" aria-label="Monthly fee for ${esc(l.libraryName)}" data-fee-input="${esc(l.id)}">
-      <button type="button" class="small-btn" data-set-fee="${esc(l.id)}">Set Fee</button>
-      ${l.feePaid
-        ? `<button type="button" class="small-btn" data-fee-paid="${esc(l.id)}" data-paid="false">Mark Unpaid</button>`
-        : `<button type="button" class="approve-btn" data-fee-paid="${esc(l.id)}" data-paid="true">Mark Paid</button>`}
-      <button type="button" class="small-btn" data-notify-owner="${esc(l.id)}">🔔 Notify Owner</button>
-      ${waPhoneValid(l.mobile)
-        ? waAnchor(l.mobile, `Namaste ${l.ownerName}, aapki library "${l.libraryName}" ki monthly fee ₹${l.monthlyFee || 0} (${l.currentMonth || ''}) due hai. Kripya jald jama kar dein. — Admin, HML Library`, '💬 WhatsApp')
-        : `<span class="wa-issue"><span class="wa-issue-label">⚠️ Owner ka mobile number sahi nahi hai (${esc(l.mobile || 'nahi hai')}) — WhatsApp nahi khulega, Notify Owner use karo.</span></span>`}
-    </div>`;
-}
-function renderAdminLibraries() {
-  const q = adminSearchQ.trim().toLowerCase();
-  const rows = adminLibraries.filter((l) => !q ||
-    [l.libraryName, l.ownerName, l.mobile, l.plan, l.planName].some((v) => String(v || '').toLowerCase().includes(q)));
-  $('#adminContent').innerHTML = `
-    <h2>🏛️ All Libraries (${rows.length}/${adminLibraries.length})</h2>
-    <div class="card">
-      <p class="muted">Students, seats, subscription/plan and monthly platform fee per library. Suspend blocks the owner until reactivated; Remove deletes everything permanently.</p>
-      <div class="toolbar">
-        <input id="adminSearch" type="search" placeholder="Search library, owner, mobile or plan…" value="${esc(adminSearchQ)}" aria-label="Search libraries">
-      </div>
-      ${rows.length ? tableWrap(`<table><tr><th>Library</th><th>Owner</th><th>Students / Seats</th><th>Status</th><th>Plan / Subscription</th><th>Monthly Fee (Admin)</th><th>Joined</th><th>Actions</th></tr>
-        ${rows.map((l) => `<tr>
-          <td><strong>${esc(l.libraryName)}</strong><div class="muted">${esc(l.mobile)} · ${esc(l.emailMasked || '—')}</div></td>
-          <td>${esc(l.ownerName)}</td>
-          <td>${num(l.studentCount)} students<div class="muted">${num(l.seatCount ?? l.totalSeats) || '—'} seats</div></td>
-          <td>${adminStatusBadge(l)}</td>
-          <td>
-            <div>${esc(l.planName || l.plan || l.subscriptionPlan || 'No plan')}</div>
-            <div class="muted">${esc(l.subscriptionStatus || l.subscription || '')}${l.subscriptionEndsAt || l.planExpiresAt ? ' · till ' + esc(String(l.subscriptionEndsAt || l.planExpiresAt).slice(0, 10)) : ''}</div>
-            <div class="actions mt-sm">
-              <select data-plan-select="${esc(l.id)}" aria-label="Assign plan to ${esc(l.libraryName)}" class="auto-width">
-                <option value="">— Select plan —</option>
-                ${adminPlans.map((p) => `<option value="${esc(p.id || p.name)}" ${String(l.planId || l.plan || '') === String(p.id || p.name) ? 'selected' : ''}>${esc(p.name)}${p.price !== undefined ? ' · ₹' + esc(p.price) : ''}</option>`).join('')}
-              </select>
-              <button type="button" class="small-btn" data-assign-plan="${esc(l.id)}" ${adminPlans.length ? '' : 'disabled title="Create a plan first"'}>Assign Plan</button>
-            </div>
-            ${adminPlans.length ? '' : '<div class="muted">Create a plan in the Plans tab first.</div>'}
-          </td>
-          <td>${adminFeeCell(l)}</td>
-          <td>${l.createdAt ? esc(String(l.createdAt).slice(0, 10)) : '—'}</td>
-          <td>${adminLibraryActions(l)}</td>
-        </tr>`).join('')}</table>`)
-        : '<p class="muted">No libraries found.</p>'}
-    </div>`;
-  const search = $('#adminSearch');
-  const onAdminSearch = debounce(() => {
-    const pos = ($('#adminSearch') || {}).selectionStart;
-    renderAdminLibraries();
-    const input = $('#adminSearch');
-    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch (_) {} }
-  }, 90);
-  search.addEventListener('input', (e) => { adminSearchQ = e.target.value; onAdminSearch(); });
-  wireAdminLibraryActions();
-  $$('[data-set-fee]').forEach((b) => b.addEventListener('click', () => {
-    const input = document.querySelector(`[data-fee-input="${CSS.escape(b.dataset.setFee)}"]`);
-    const amount = Number(input && input.value);
-    if (!Number.isFinite(amount) || amount < 0) { adminMsg('Enter a valid monthly fee amount.', true); return; }
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.setFee)}/monthly-fee`,
-      { amount }, `Monthly fee set to ₹${amount}.`);
-  }));
-  $$('[data-fee-paid]').forEach((b) => b.addEventListener('click', () => {
-    const paid = b.dataset.paid === 'true';
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.feePaid)}/fee-paid`,
-      { paid }, paid ? 'Marked paid for this month ✓' : 'Marked unpaid for this month.');
-  }));
-  $$('[data-notify-owner]').forEach((b) => b.addEventListener('click', () =>
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.notifyOwner)}/notify`, {},
-      'Fee notification sent to the owner inside the website 🔔')));
-  $$('[data-assign-plan]').forEach((b) => b.addEventListener('click', () => {
-    const select = document.querySelector(`[data-plan-select="${CSS.escape(b.dataset.assignPlan)}"]`);
-    const planId = select && select.value;
-    if (!planId) { adminMsg('Select a plan first.', true); return; }
-    const plan = adminPlans.find((p) => String(p.id || p.name) === String(planId));
-    adminAction(`/api/admin/libraries/${encodeURIComponent(b.dataset.assignPlan)}/plan`,
-      { planId, plan: planId, planName: plan ? plan.name : planId },
-      `Plan "${plan ? plan.name : planId}" assigned ✓`);
-  }));
-}
-function renderAdminPlans() {
-  $('#adminContent').innerHTML = `
-    <h2>💎 Subscription Plans</h2>
-    <div class="card"><h3>Create / Update Plan</h3>
-      <form id="planForm">
-        <div class="grid3">
-          <label><span>Plan Name</span><input name="name" required placeholder="e.g. Pro"></label>
-          <label><span>Price (₹/month)</span><input name="price" type="number" min="0" step="any" inputmode="decimal" required></label>
-          <label><span>Max Students</span><input name="maxStudents" type="number" min="0" step="any" inputmode="decimal" placeholder="0 = unlimited"></label>
-          <label><span>Max Seats</span><input name="maxSeats" type="number" min="0" step="any" inputmode="decimal" placeholder="0 = unlimited"></label>
-          <label><span>Duration (days)</span><input name="durationDays" type="number" min="1" step="any" inputmode="decimal" value="30"></label>
-        </div>
-        <label><span>Features (one per line)</span><textarea name="features" rows="3" placeholder="Seat map&#10;WhatsApp reminders"></textarea></label>
-        <button class="primary" type="submit">Save Plan</button>
-      </form>
-    </div>
-    <div class="card"><h3>Existing Plans (${adminPlans.length})</h3>
-      ${adminPlans.length ? tableWrap(`<table><tr><th>Plan</th><th>Price</th><th>Limits</th><th>Duration</th><th>Features</th><th>Libraries</th></tr>
-        ${adminPlans.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td>₹${esc(p.price ?? '—')}</td>
-          <td>${esc(p.maxStudents || '∞')} students · ${esc(p.maxSeats || '∞')} seats</td>
-          <td>${esc(p.durationDays || 30)} days</td>
-          <td>${esc(Array.isArray(p.features) ? p.features.join(', ') : (p.features || '—'))}</td>
-          <td>${adminLibraries.filter((l) => String(l.planId || l.plan || l.planName || '') === String(p.id || p.name) || l.planName === p.name).length}</td></tr>`).join('')}
-        </table>`)
-        : '<p class="muted">No plans yet. Create your first plan above, then assign it from the Libraries tab.</p>'}
-    </div>`;
-  $('#planForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const body = {
-      name: fd.get('name'), price: num(fd.get('price')),
-      maxStudents: num(fd.get('maxStudents')), maxSeats: num(fd.get('maxSeats')),
-      durationDays: num(fd.get('durationDays')) || 30,
-      features: String(fd.get('features') || '').split('\n').map((x) => x.trim()).filter(Boolean),
-    };
-    const ok = await adminAction('/api/admin/plans', body, `Plan "${body.name}" saved ✓`);
-    if (ok) adminSection = 'plans';
-  });
-}
-function renderAdminAnnouncements() {
-  const existing = (adminSettings && adminSettings.announcements) || (adminOverview && adminOverview.announcements) || [];
-  $('#adminContent').innerHTML = `
-    <h2>📣 Announcements</h2>
-    <div class="card"><h3>Send Announcement to Library Owners</h3>
-      <form id="announcementForm">
-        <div class="grid2">
-          <label><span>Title</span><input name="title" required maxlength="160" placeholder="e.g. New feature live"></label>
-          <label><span>Audience</span><select name="audience">
-            <option value="all">All Libraries</option><option value="approved">Approved Only</option>
-            <option value="pending">Pending Only</option></select></label>
-        </div>
-        <label><span>Message</span><textarea name="message" rows="4" required></textarea></label>
-        <button class="primary" type="submit">Send Announcement</button>
-      </form>
-    </div>
-    <div class="card"><h3>Previous Announcements</h3>
-      ${existing.length ? existing.map((a) => `<div class="notif-item"><strong>${esc(a.title || 'Announcement')}</strong>
-        <p>${esc(a.message || '')}</p><span class="muted">${esc(String(a.date || a.createdAt || '').slice(0, 10))} · ${esc(a.audience || 'all')}</span></div>`).join('')
-        : '<p class="muted">No previous announcements returned by the server.</p>'}
-    </div>`;
-  $('#announcementForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await adminAction('/api/admin/announcements',
-      { title: fd.get('title'), message: fd.get('message'), audience: fd.get('audience') },
-      'Announcement sent ✓');
-  });
-}
-function renderAdminComplaints() {
-  $('#adminContent').innerHTML = `
-    <h2>💬 Complaints / Support (${adminComplaints.length})</h2>
-    <div class="card">
-      ${adminComplaints.length ? adminComplaints.map((c, i) => `<div class="notif-item ${c.status === 'resolved' ? '' : 'unread'}">
-        <strong>${esc(c.subject || c.title || 'Complaint')}</strong>
-        <span class="badge ${c.status === 'resolved' ? 'resolved' : 'open'}">${esc(c.status || 'open')}</span>
-        <div class="muted">${esc(c.libraryName || c.ownerName || c.studentName || '')} ${c.studentId ? '(' + esc(c.studentId) + ')' : ''}
-          · ${esc(c.category || 'general')} · ${esc(String(c.date || c.createdAt || '').slice(0, 10))}</div>
-        <p>${esc(c.message || c.body || '')}</p>
-        ${(c.messages || []).map((m) => `<p class="muted"><strong>${esc(m.sender)}:</strong> ${esc(m.body || m.message || '')}</p>`).join('')}
-        <div class="actions">
-          <button type="button" class="small-btn" data-complaint-reply="${i}">Reply</button>
-          ${c.status !== 'resolved' ? `<button type="button" class="small-btn" data-complaint-resolve="${i}">✓ Resolve</button>` : ''}
-        </div>
-      </div>`).join('')
-        : '<p class="muted">No complaints or support tickets. Student complaints to owners appear in each owner\'s Chat section; platform-level tickets will appear here.</p>'}
-    </div>`;
-  $$('[data-complaint-reply]').forEach((b) => b.addEventListener('click', () => {
-    const c = adminComplaints[Number(b.dataset.complaintReply)];
-    openModal('Reply to Complaint', `
-      <p class="muted">${esc(c.subject || c.title || 'Complaint')}</p>
-      <label><span>Reply</span><textarea name="body" rows="4" required></textarea></label>
-    `, async (fd) => {
-      const ok = await adminAction(`/api/admin/complaints/${encodeURIComponent(c.id)}/reply`,
-        { body: fd.get('body'), message: fd.get('body') }, 'Reply sent ✓');
-      return ok;
-    }, 'Send Reply');
-  }));
-  $$('[data-complaint-resolve]').forEach((b) => b.addEventListener('click', () => {
-    const c = adminComplaints[Number(b.dataset.complaintResolve)];
-    adminAction(`/api/admin/complaints/${encodeURIComponent(c.id)}/resolve`, {}, 'Complaint resolved ✓');
-  }));
-}
-function renderAdminAudit() {
-  $('#adminContent').innerHTML = `
-    <h2>🧾 Audit / Login Activity</h2>
-    <div class="card">
-      ${adminAudit.length ? tableWrap(`<table><tr><th>Time</th><th>Actor</th><th>Action</th><th>Detail</th><th>IP / Device</th></tr>
-        ${adminAudit.map((a) => `<tr>
-          <td>${esc(String(a.createdAt || a.date || a.time || '').slice(0, 19).replace('T', ' '))}</td>
-          <td>${esc(a.actor || a.user || a.email || a.mobile || '—')}</td>
-          <td><span class="badge">${esc(a.action || a.event || a.type || 'event')}</span></td>
-          <td>${esc(a.detail || a.message || a.libraryName || '')}</td>
-          <td>${esc(a.ip || '')}<div class="muted">${esc(String(a.userAgent || a.device || '').slice(0, 60))}</div></td>
-        </tr>`).join('')}</table>`)
-        : '<p class="muted">No audit entries returned by the server yet. Admin/owner login and approval activity will appear here when the audit API records it.</p>'}
-    </div>`;
-}
-function renderAdminPlatform() {
-  const s = adminSettings || {};
-  $('#adminContent').innerHTML = `
-    <h2>⚙️ Platform Settings &amp; Branding</h2>
-    <div class="card">
-      ${adminSettings ? '' : '<p class="error">Platform settings could not be loaded from the server — saving will still be attempted and any error shown honestly.</p>'}
-      <form id="platformForm">
-        <div class="grid2">
-          <label><span>Platform Name</span><input name="platformName" value="${esc(s.platformName || s.name || 'HML Library')}"></label>
-          <label><span>Support Email</span><input name="supportEmail" type="email" value="${esc(s.supportEmail || '')}"></label>
-          <label><span>Support Phone / WhatsApp</span><input name="supportPhone" value="${esc(s.supportPhone || '')}"></label>
-          <label><span>Logo URL (same-site/data URL under CSP)</span><input name="logoUrl" type="url" value="${esc(s.logoUrl || '')}"></label>
-          <label><span>Primary Colour</span><input name="primaryColor" type="color" value="${esc(s.primaryColor || '#0b2545')}"></label>
-          <label><span>Secondary Colour</span><input name="secondaryColor" type="color" value="${esc(s.secondaryColor || '#0f766e')}"></label>
-          <label><span>Default Monthly Fee (₹)</span><input name="defaultMonthlyFee" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.defaultMonthlyFee ?? '')}"></label>
-          <label><span>Trial Days</span><input name="trialDays" type="number" min="0" step="any" inputmode="decimal" value="${esc(s.trialDays ?? '')}"></label>
-        </div>
-        <label><span>Welcome / Announcement Banner</span><textarea name="banner" rows="2">${esc(s.banner || s.announcement || '')}</textarea></label>
-        <label class="check"><input name="signupsOpen" type="checkbox" ${s.signupsOpen === false ? '' : 'checked'}>
-          <span>New library signups open</span></label>
-        <label class="check"><input name="maintenanceMode" type="checkbox" ${s.maintenanceMode ? 'checked' : ''}>
-          <span>Maintenance mode</span></label>
-        <button class="primary" type="submit">Save Platform Settings</button>
-      </form>
-    </div>`;
-  $('#platformForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const body = {
-      ...(adminSettings || {}),
-      platformName: fd.get('platformName'), supportEmail: fd.get('supportEmail'),
-      supportPhone: fd.get('supportPhone'), logoUrl: fd.get('logoUrl'),
-      primaryColor: fd.get('primaryColor'), secondaryColor: fd.get('secondaryColor'),
-      defaultMonthlyFee: num(fd.get('defaultMonthlyFee')), trialDays: num(fd.get('trialDays')),
-      banner: fd.get('banner'),
-      signupsOpen: fd.get('signupsOpen') === 'on',
-      maintenanceMode: fd.get('maintenanceMode') === 'on',
-    };
-    await adminAction('/api/admin/settings', body, 'Platform settings saved ✓', 'PUT');
-  });
-}
-function renderAdminIntegrations() {
-  $('#adminContent').innerHTML = `
-    <h2>🔌 Integrations — Configuration Status</h2>
-    <div class="card">
-      <p class="muted">These services need server-side credentials. Until they are configured, the UI clearly shows “credentials needed” instead of pretending to send/collect.</p>
-      ${integrationsHtml()}
-    </div>`;
-  wireIntegrations(renderAdminIntegrations);
-}
-function renderAdminSecurity() {
-  const mfaEnabled = Boolean(adminSettings && (adminSettings.mfaEnabled || adminSettings.mfaConfigured));
-  $('#adminContent').innerHTML = `
-    <h2>🔐 Security — MFA &amp; Password</h2>
-    <div class="card"><h3>Two-Factor Authentication (MFA)</h3>
-      <p>Status: <span class="badge ${mfaEnabled ? 'paid' : 'pending'}">${mfaEnabled ? '✓ MFA enabled' : 'MFA status unknown / not enabled'}</span></p>
-      <div class="toolbar">
-        <button type="button" class="small-btn" id="mfaSetupBtn">Set Up MFA</button>
-      </div>
-      <div id="mfaSetupArea"></div>
-      <form id="mfaVerifyForm">
-        <label><span>Authenticator Code (to verify setup)</span>
-          <input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code"></label>
-        <button class="primary" type="submit">Verify &amp; Enable MFA</button>
-      </form>
-      <form id="mfaDisableForm" class="mt-lg">
-        <div class="grid2">
-          <label><span>Admin Password (to disable)</span><input name="password" type="password" autocomplete="current-password"></label>
-          <label><span>Authenticator Code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code"></label>
-        </div>
-        <button type="submit" class="danger-btn">Disable MFA</button>
-      </form>
-      <p id="mfaMsg" role="status"></p>
-    </div>
-    <div class="card"><h3>Change Admin Password</h3>
-      <form id="adminPasswordForm">
-        <label><span>Current Admin Password</span>
-          <input name="currentPassword" type="password" required autocomplete="current-password"></label>
-        <label><span>New Admin Password (min 8)</span>
-          <input name="newPassword" type="password" required minlength="8" autocomplete="new-password"></label>
-        <label><span>Confirm New Admin Password</span>
-          <input name="confirmPassword" type="password" required minlength="8" autocomplete="new-password"></label>
-        <button class="primary" type="submit">Change Admin Password</button>
-      </form>
-      <p id="adminPasswordMsg" role="status"></p>
-    </div>`;
-  const mfaMsg = (text, isError) => {
-    const el = $('#mfaMsg');
-    el.textContent = text;
-    el.className = isError ? 'error' : 'ok';
-    (isError ? toastErr : toastOk)(text);
-  };
-  $('#mfaSetupBtn').addEventListener('click', async (e) => {
-    e.target.disabled = true;
-    try {
-      const data = await api('/api/admin/mfa/setup', { method: 'POST', body: {} });
-      const secret = data.secret || data.totpSecret || '';
-      const otpauth = data.otpauthUri || data.otpauthUrl || data.otpauth || data.uri || '';
-      $('#mfaSetupArea').innerHTML = `<div class="notif-item">
-        <p><strong>Add this secret to your authenticator app</strong> (Google Authenticator / Authy), then enter the 6-digit code below to verify.</p>
-        ${secret ? `<p>Secret: <code>${esc(secret)}</code></p>` : ''}
-        ${otpauth ? `<p class="wrap-anywhere">Setup link: <code>${esc(otpauth)}</code></p>` : ''}
-        ${!secret && !otpauth ? `<p>${esc(data.message || 'MFA setup started on the server. Enter the code from your authenticator app below.')}</p>` : ''}
-      </div>`;
-      mfaMsg('MFA setup started — verify with a code to enable it.');
-    } catch (err) {
-      mfaMsg('MFA setup is not available yet: ' + err.message, true);
-    } finally { e.target.disabled = false; }
-  });
-  $('#mfaVerifyForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const code = String(new FormData(e.target).get('code') || '').trim();
-    if (!code) { mfaMsg('Enter the 6-digit authenticator code first.', true); return; }
-    try {
-      await api('/api/admin/mfa/verify', { method: 'POST', body: { code, mfaCode: code, totp: code } });
-      mfaMsg('✓ MFA enabled. You will be asked for a code at admin login.');
-      await loadAdminPanel('✓ MFA enabled');
-      adminSection = 'security';
-      renderAdmin();
-    } catch (err) { mfaMsg(err.message, true); }
-  });
-  $('#mfaDisableForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    if (!confirm('Disable MFA for the admin account?')) return;
-    try {
-      await api('/api/admin/mfa/disable', {
-        method: 'POST',
-        body: { password: fd.get('password'), code: fd.get('code'), mfaCode: fd.get('code'), totp: fd.get('code') },
-      });
-      mfaMsg('MFA disabled.');
-      await loadAdminPanel('MFA disabled');
-      adminSection = 'security';
-      renderAdmin();
-    } catch (err) { mfaMsg(err.message, true); }
-  });
-  $('#adminPasswordForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    const msg = $('#adminPasswordMsg');
-    if (fd.get('newPassword') !== fd.get('confirmPassword')) { msg.textContent = 'Passwords do not match.'; return; }
-    try {
-      await api('/api/admin/change-password', {
-        method: 'POST',
-        body: { currentPassword: fd.get('currentPassword'), newPassword: fd.get('newPassword'), confirmPassword: fd.get('confirmPassword') },
-      });
-      msg.textContent = 'Admin password changed ✓';
-      toastOk('Admin password changed ✓');
-      e.target.reset();
-    } catch (err) { msg.textContent = err.message; toastErr(err.message); }
-  });
-}
-
 /* ---------- PWA: phone app install, same website data ---------- */
 (function setupPwa() {
   const banner = $('#installBanner');
@@ -4883,11 +4219,6 @@ function renderAdminSecurity() {
     await loadStudentPortal();
     return;
   } catch { /* not signed in as student */ }
-  try {
-    await api('/api/admin/me');
-    await loadAdminPanel();
-    return;
-  } catch { /* not signed in as admin */ }
   showView('auth');
   showAuthForm('signinForm');
 })();
