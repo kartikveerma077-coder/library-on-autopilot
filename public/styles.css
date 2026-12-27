@@ -970,3 +970,19 @@ button:active,.small-btn:active,.chip:active,.action-tile:active,.summary-tile:a
   .topbar,.sidebar,.mobile-nav,.modal-backdrop{backdrop-filter:none;-webkit-backdrop-filter:none}
   .auth-glow::before,.auth-glow::after,.logo,.hero,.wa-centre-cta{animation:none}
 }
+
+/* ===== PWA install banner: phone app jaisa icon ===== */
+.install-banner{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:90;
+  display:flex;align-items:center;gap:.7rem;padding:.7rem .8rem;border-radius:18px;
+  background:var(--surface,#fff);color:var(--text,#0f172a);border:1px solid var(--border,#e2e8f0);
+  box-shadow:0 18px 45px rgba(15,23,42,.28);animation:install-in .25s ease}
+.install-banner.hidden{display:none}
+.install-banner img{border-radius:12px;flex:0 0 auto}
+.install-text{flex:1;display:grid;gap:.1rem;min-width:0}
+.install-text strong{font-size:1rem}
+.install-text span{font-size:.84rem;opacity:.82;line-height:1.3}
+.install-cta{flex:0 0 auto;min-height:48px;padding:.65rem 1rem;border-radius:14px;font-weight:900}
+@keyframes install-in{from{transform:translateY(16px);opacity:0}to{transform:none;opacity:1}}
+@media(max-width:860px){.install-banner{bottom:calc(84px + env(safe-area-inset-bottom))}}
+@media(max-width:430px){.install-text span{display:none}.install-cta{padding:.65rem .8rem}}
+@media (prefers-reduced-motion:reduce){.install-banner{animation:none}}

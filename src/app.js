@@ -20,6 +20,11 @@ const STATIC = {
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  // PWA: installable phone app, same website data/accounts.
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
+  '/icons/icon.svg': ['icons/icon.svg', 'image/svg+xml; charset=utf-8'],
+  '/icons/maskable.svg': ['icons/maskable.svg', 'image/svg+xml; charset=utf-8'],
 };
 const OWNER_COOKIE = 'loa_session';
 const STUDENT_COOKIE = 'loa_student_session';
@@ -36,7 +41,7 @@ function createApp({ db, env = process.env } = {}) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; base-uri 'self'; form-action 'self'");
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'");
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (env.NODE_ENV === 'production') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1697,13 +1702,19 @@ function createApp({ db, env = process.env } = {}) {
         const stat = fs.statSync(filePath);
         const etag = '"' + stat.size + '-' + Math.round(stat.mtimeMs) + '"';
         securityHeaders(res);
+        // Icons lambe samay cache, baaki shell no-cache+ETag taaki naya
+        // deploy turant dikhe. Service worker hamesha fresh check ho.
+        const cacheControl = pathname.startsWith('/icons/')
+          ? 'public, max-age=604800, immutable'
+          : 'no-cache';
+        const extra = pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {};
         // ETag: dobara khulne par file phir download nahi hoti (304),
         // lekin naya deploy turant dikhta hai kyunki etag badal jata hai.
         if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+          res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl, ...extra });
           return res.end();
         }
-        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', ETag: etag });
+        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cacheControl, ETag: etag, ...extra });
         return res.end(fs.readFileSync(filePath));
       }
       return fail(res, 404, 'Not found.');

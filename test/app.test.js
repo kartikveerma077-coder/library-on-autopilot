@@ -1434,3 +1434,58 @@ test('whatsapp-opened history entry survives workspace sanitise round-trip', () 
   assert.equal(entry.createdAt, '2026-01-02T04:30:00.000Z');
   assert.match(entry.text, /WhatsApp khola/);
 });
+
+test('pwa: manifest, service worker, icons and install UI', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const pub = path.join(__dirname, '..', 'public');
+
+  const manifestRes = await fetch(base + '/manifest.webmanifest');
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type'), /application\/manifest\+json/);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.name, 'Library On Autopilot');
+  assert.equal(manifest.short_name, 'Library');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.start_url);
+  assert.ok(manifest.theme_color && manifest.background_color);
+  const sizes = manifest.icons.map((i) => i.sizes + ':' + i.purpose + ':' + i.type);
+  assert.ok(sizes.includes('any:any:image/svg+xml'));
+  assert.ok(sizes.includes('any:maskable:image/svg+xml'));
+
+  for (const icon of ['icon.svg', 'maskable.svg']) {
+    const r = await fetch(base + '/icons/' + icon);
+    assert.equal(r.status, 200, icon);
+    assert.match(r.headers.get('content-type'), /image\/svg\+xml/);
+    const svg = await r.text();
+    assert.match(svg, /<svg[\s>]/, icon + ' is a real SVG');
+    assert.match(svg, /#ef4444/, icon + ' boy red seat dot');
+    assert.match(svg, /#3b82f6/, icon + ' girl blue seat dot');
+    assert.match(svg, /#22c55e/, icon + ' available green seat dot');
+  }
+
+  const swRes = await fetch(base + '/sw.js');
+  assert.equal(swRes.status, 200);
+  assert.equal(swRes.headers.get('service-worker-allowed'), '/');
+  assert.match(swRes.headers.get('cache-control'), /no-cache/);
+  const sw = await swRes.text();
+  assert.match(sw, /startsWith\('\/api\/'\)/, 'API kabhi cache nahi');
+  assert.match(sw, /mode === 'navigate'/, 'navigation network-first');
+  assert.match(sw, /stale-while-revalidate|SHELL\.includes/, 'static stale-while-revalidate');
+
+  const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
+  assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(html, /apple-mobile-web-app-capable/);
+  assert.match(html, /apple-touch-icon" href="\/icons\/icon\.svg"/);
+  assert.match(html, /App Install Karo/);
+  const js = fs.readFileSync(path.join(pub, 'app.js'), 'utf8');
+  assert.match(js, /beforeinstallprompt/);
+  assert.match(js, /Add to Home Screen/);
+  assert.match(js, /display-mode: standalone/);
+  assert.match(js, /serviceWorker\.register\('\/sw\.js'\)/);
+  assert.match(js, /appinstalled/);
+
+  const home = await fetch(base + '/');
+  assert.match(home.headers.get('content-security-policy'), /manifest-src 'self'/);
+  assert.match(home.headers.get('content-security-policy'), /worker-src 'self'/);
+});

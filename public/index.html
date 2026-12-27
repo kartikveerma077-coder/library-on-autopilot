@@ -11,12 +11,30 @@
 <meta property="og:title" content="Library On Autopilot">
 <meta property="og:description" content="Study library management: live seat map, fees, finance, attendance and student portal.">
 <meta property="og:type" content="website">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Library">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+<link rel="apple-touch-icon" href="/icons/icon.svg">
 <link rel="dns-prefetch" href="https://wa.me">
 <link rel="preconnect" href="https://wa.me" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<!-- PWA install banner: phone par app jaisa icon, same website data -->
+<div id="installBanner" class="install-banner hidden" role="region" aria-label="App install karo">
+  <img src="/icons/icon.svg" alt="" width="44" height="44">
+  <div class="install-text">
+    <strong>📱 App Install Karo</strong>
+    <span>Home screen par icon ban jayega, app jaisa khulega. Data website wala hi rahega.</span>
+  </div>
+  <button type="button" id="installBtn" class="primary install-cta">Install Karo</button>
+  <button type="button" id="installDismiss" class="ghost icon-btn" aria-label="Install banner band karo">✕</button>
+</div>
 
 <!-- ============ AUTH ============ -->
 <main id="authView" class="auth-wrap">

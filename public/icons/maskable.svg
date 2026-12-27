@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Library On Autopilot">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d4ed8"/>
+      <stop offset="0.55" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#14b8a6"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#fef3c7"/>
+    </linearGradient>
+  </defs>
+  <!-- Full-bleed background for maskable safe zone -->
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <circle cx="420" cy="82" r="120" fill="#ffffff" opacity="0.14"/>
+  <circle cx="62" cy="448" r="108" fill="#ffffff" opacity="0.12"/>
+  <!-- Open book, kept inside maskable safe area -->
+  <path d="M256 154c-36-29-82-40-132-29v204c50-11 96 0 132 29 36-29 82-40 132-29V125c-50-11-96 0-132 29z" fill="url(#page)"/>
+  <path d="M256 154v204" stroke="#d97706" stroke-width="12" stroke-linecap="round"/>
+  <path d="M150 176c29-4 55 1 79 16M150 218c29-4 55 1 79 16M150 260c29-4 55 1 79 16" fill="none" stroke="#93c5fd" stroke-width="11" stroke-linecap="round"/>
+  <path d="M362 176c-29-4-55 1-79 16M362 218c-29-4-55 1-79 16M362 260c-29-4-55 1-79 16" fill="none" stroke="#93c5fd" stroke-width="11" stroke-linecap="round"/>
+  <path d="M124 125v204c50-11 96 0 132 29 36-29 82-40 132-29V125c-50-11-96 0-132 29-36-29-82-40-132-29z" fill="none" stroke="#f59e0b" stroke-width="9" stroke-linejoin="round"/>
+  <!-- Seat dots: boy red, girl blue, available green -->
+  <circle cx="186" cy="416" r="27" fill="#ef4444" stroke="#ffffff" stroke-width="7"/>
+  <circle cx="256" cy="416" r="27" fill="#3b82f6" stroke="#ffffff" stroke-width="7"/>
+  <circle cx="326" cy="416" r="27" fill="#22c55e" stroke="#ffffff" stroke-width="7"/>
+</svg>

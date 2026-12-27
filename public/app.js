@@ -3970,6 +3970,83 @@ function renderAdminSecurity() {
   });
 }
 
+/* ---------- PWA: phone app install, same website data ---------- */
+(function setupPwa() {
+  const banner = $('#installBanner');
+  const installBtn = $('#installBtn');
+  const dismissBtn = $('#installDismiss');
+  if (!banner || !installBtn) return;
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches
+    || window.navigator.standalone === true;
+  const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent || '');
+  let deferredPrompt = null;
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('loa-install-dismissed') === '1'; } catch { /* private mode */ }
+
+  function showBanner() {
+    if (isStandalone || dismissed) return;
+    banner.classList.remove('hidden');
+  }
+  function hideBanner() { banner.classList.add('hidden'); }
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+    showBanner();
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredPrompt = null;
+    hideBanner();
+    toastOk('📱 App install ho gaya! Home screen se kholo.');
+  });
+  // iPhone Safari me install prompt nahi aata — steps wala banner dikhao.
+  if (isIos && !isStandalone) setTimeout(showBanner, 1200);
+
+  installBtn.addEventListener('click', async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice.catch(() => null);
+      deferredPrompt = null;
+      hideBanner();
+      if (choice && choice.outcome === 'accepted') toastOk('📱 App install ho raha hai…');
+      return;
+    }
+    if (isIos) {
+      hideBanner();
+      openModal('📱 iPhone par App Install Karo', `
+        <div class="hint" style="display:grid;gap:.6rem;font-size:1rem;line-height:1.5">
+          <p><strong>1.</strong> Neeche <strong>Share</strong> button dabao (⬆️ wala).</p>
+          <p><strong>2.</strong> <strong>“Add to Home Screen”</strong> chuno.</p>
+          <p><strong>3.</strong> <strong>Add</strong> dabao — home screen par Library app ka icon ban jayega.</p>
+          <p>Data website wala hi rahega, alag account nahi banega.</p>
+        </div>`, async () => { closeModal(); }, 'Samajh Gaya');
+      return;
+    }
+    toastOk('Browser menu (⋮) se “Install app” / “Add to Home screen” chuno.');
+  });
+  if (dismissBtn) dismissBtn.addEventListener('click', () => {
+    hideBanner();
+    try { sessionStorage.setItem('loa-install-dismissed', '1'); } catch { /* ignore */ }
+  });
+
+  // Service worker: app jaldi khule, API data kabhi cache nahi.
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').then((reg) => {
+        reg.addEventListener('updatefound', () => {
+          const worker = reg.installing;
+          if (!worker) return;
+          worker.addEventListener('statechange', () => {
+            if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+              toastOk('✨ Naya update ready hai — page refresh karo.');
+            }
+          });
+        });
+      }).catch(() => { /* SW na chale to website normal chalegi */ });
+    });
+  }
+})();
+
 /* ---------- boot: restore existing session ---------- */
 (async function boot() {
   applyTheme();
