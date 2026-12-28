@@ -1,0 +1,1 @@
+{"dependencies":{"pg":"^8.13.1"},"description":"Library On Autopilot — real multi-tenant study-library management SaaS","engines":{"node":">=20"},"main":"server.js","name":"library-on-autopilot","private":true,"scripts":{"dev":"node --watch server.js","start":"node server.js","test":"node --test test/app.test.js"},"type":"commonjs","version":"1.0.0"}
