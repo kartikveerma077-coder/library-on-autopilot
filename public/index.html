@@ -1,222 +1,286 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light">
+<html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#0b2545">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1220">
-<title>HML Library — Study Library SaaS Dashboard</title>
-<meta name="description" content="HML Library — study library seat map, fees, finance, attendance and student portal.">
-<meta property="og:title" content="HML Library">
-<meta property="og:description" content="Study library management: live seat map, fees, finance, attendance and student portal.">
-<meta property="og:type" content="website">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VoiceBridge AI — Speak Your Language. Understand Every Language.</title>
+<meta name="description" content="Real-time AI voice translator calls in 19 languages. Speak Hindi, they hear English.">
+<meta name="theme-color" content="#0a1440">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/icon.svg">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="HML">
-<link rel="manifest" href="/manifest.webmanifest">
-<link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
-<link rel="apple-touch-icon" href="/icons/icon.svg">
-<link rel="dns-prefetch" href="https://wa.me">
-<link rel="preconnect" href="https://wa.me" crossorigin>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="VoiceBridge">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-
-<!-- PWA install banner: phone par app jaisa icon, same website data -->
-<div id="installBanner" class="install-banner hidden" role="region" aria-label="App install karo">
-  <img src="/icons/icon.svg" alt="" width="44" height="44">
-  <div class="install-text">
-    <strong>📱 App Install Karo</strong>
-    <span>Home screen par icon ban jayega, app jaisa khulega. Data website wala hi rahega.</span>
+<div class="bg-glow" aria-hidden="true"></div>
+<header class="topbar">
+  <div class="brand">
+    <img src="/icons/icon.svg" alt="" class="brand-icon">
+    <div>
+      <div class="brand-name">VoiceBridge <span>AI</span></div>
+      <div class="brand-tag">Speak your language. Understand every language.</div>
+    </div>
   </div>
-  <button type="button" id="installBtn" class="primary install-cta">Install Karo</button>
-  <button type="button" id="installDismiss" class="ghost icon-btn" aria-label="Install banner band karo">✕</button>
+  <div class="topbar-right">
+    <span id="netDot" class="net-dot" title="Internet status"></span>
+    <button id="installBtn" class="btn btn-ghost btn-small hidden" type="button">📱 Install App</button>
+    <button id="authBtn" class="btn btn-ghost btn-small" type="button">Sign In</button>
+  </div>
+</header>
+
+<main id="app" class="app">
+  <!-- HOME -->
+  <section id="view-home" class="view">
+    <div class="hero card">
+      <div class="wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <h1>Talk to anyone.<br><span class="grad-text">In any language.</span></h1>
+      <p class="muted">Start a translated call, share the code, and each person speaks their own language — the other side hears it spoken aloud in theirs, with live subtitles.</p>
+      <label class="field">
+        <span>Your name</span>
+        <input id="homeName" type="text" autocomplete="name" placeholder="e.g. Harshit">
+      </label>
+      <label class="field">
+        <span>Your language</span>
+        <select id="homeLang"></select>
+      </label>
+      <button id="startCallBtn" class="btn btn-primary btn-big" type="button">🎙️ Start Translated Call</button>
+      <div class="join-row">
+        <input id="joinCode" type="text" maxlength="6" placeholder="CALL CODE" autocomplete="off" autocapitalize="characters">
+        <button id="joinCallBtn" class="btn btn-secondary" type="button">Join Call</button>
+      </div>
+      <p class="hint">Joining is free and needs no account — just your name and language. Works on any phone browser.</p>
+    </div>
+
+    <div class="grid-2">
+      <button class="card action-card" id="goFaceBtn" type="button">
+        <div class="action-emoji">👥</div>
+        <div class="action-title">Face to Face</div>
+        <div class="muted small">One phone, two people, two languages.</div>
+      </button>
+      <button class="card action-card" id="goQuickBtn" type="button">
+        <div class="action-emoji">⚡</div>
+        <div class="action-title">Quick Translate</div>
+        <div class="muted small">Speak or type, hear the translation.</div>
+      </button>
+      <button class="card action-card" id="goContactsBtn" type="button">
+        <div class="action-emoji">⭐</div>
+        <div class="action-title">Contacts</div>
+        <div class="muted small">Saved people and their languages.</div>
+      </button>
+      <button class="card action-card" id="goHistoryBtn" type="button">
+        <div class="action-emoji">🕘</div>
+        <div class="action-title">History</div>
+        <div class="muted small">Past call transcripts you chose to save.</div>
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li>Tap <b>Start Translated Call</b> and share the 6-letter code or link.</li>
+        <li>The other person opens it on their phone and picks their language.</li>
+        <li>Hold the mic button and speak — they hear your words spoken in their language, with subtitles. Typing works too.</li>
+      </ol>
+      <p class="hint">🎧 Tip: use earphones for the clearest voice. Microphone speech works best in Chrome/Edge; typing always works everywhere.</p>
+    </div>
+  </section>
+
+  <!-- CALL -->
+  <section id="view-call" class="view hidden">
+    <div class="card call-card">
+      <div class="call-head">
+        <div>
+          <div class="call-title" id="callTitle">VoiceBridge Call</div>
+          <div class="muted small"><span id="callTimer">00:00</span> · <span id="callStatus">Connecting…</span></div>
+        </div>
+        <div class="code-box">
+          <div class="code-label">Call code</div>
+          <div class="code-value" id="callCode">------</div>
+        </div>
+      </div>
+      <div class="share-row">
+        <button id="copyLinkBtn" class="btn btn-secondary btn-small" type="button">🔗 Copy Invite Link</button>
+        <button id="shareLinkBtn" class="btn btn-secondary btn-small" type="button">📤 Share</button>
+      </div>
+      <div id="members" class="members"></div>
+      <div class="wave wave-call" id="callWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      <div id="subtitles" class="subtitles" aria-live="polite"></div>
+      <div class="call-controls">
+        <button id="muteBtn" class="ctl" type="button" title="Mute microphone">🎤<span>Mute</span></button>
+        <button id="speakerBtn" class="ctl on" type="button" title="Speaker on/off">🔊<span>Speaker</span></button>
+        <button id="translateToggleBtn" class="ctl on" type="button" title="Translation on/off">🌐<span>Translate</span></button>
+        <button id="endCallBtn" class="ctl end" type="button" title="End call">📞<span>End</span></button>
+      </div>
+      <div class="voice-row">
+        <label>Voice
+          <select id="voiceGender">
+            <option value="female">Female</option>
+            <option value="male">Male</option>
+          </select>
+        </label>
+        <label>Speed
+          <input id="voiceSpeed" type="range" min="0.6" max="1.4" step="0.1" value="1">
+        </label>
+        <label>My language
+          <select id="callLang"></select>
+        </label>
+      </div>
+      <div class="speak-row">
+        <button id="micBtn" class="btn btn-primary btn-mic" type="button">🎙️ Hold &amp; Speak</button>
+      </div>
+      <form id="chatForm" class="chat-row">
+        <input id="chatInput" type="text" placeholder="Or type here — it will be spoken to them…" autocomplete="off">
+        <button class="btn btn-secondary" type="submit">Send</button>
+      </form>
+      <p class="hint" id="micHint"></p>
+    </div>
+  </section>
+
+  <!-- FACE TO FACE -->
+  <section id="view-face" class="view hidden">
+    <div class="card">
+      <h2>👥 Face to Face</h2>
+      <p class="muted small">One phone between two people. Each side speaks, the other side hears the translation.</p>
+      <div class="face-panel" id="facePanelA">
+        <div class="face-head"><span class="face-who">Person A</span><select id="faceLangA"></select></div>
+        <div class="face-output" id="faceOutA"></div>
+        <div class="face-actions">
+          <button class="btn btn-primary" id="faceMicA" type="button">🎙️ Speak</button>
+          <form class="chat-row grow" id="faceFormA">
+            <input id="faceInputA" type="text" placeholder="Type…" autocomplete="off">
+            <button class="btn btn-secondary" type="submit">Translate</button>
+          </form>
+        </div>
+      </div>
+      <div class="face-swap"><button id="faceSwapBtn" class="btn btn-ghost btn-small" type="button">⇅ Swap languages</button></div>
+      <div class="face-panel" id="facePanelB">
+        <div class="face-head"><span class="face-who">Person B</span><select id="faceLangB"></select></div>
+        <div class="face-output" id="faceOutB"></div>
+        <div class="face-actions">
+          <button class="btn btn-primary" id="faceMicB" type="button">🎙️ Speak</button>
+          <form class="chat-row grow" id="faceFormB">
+            <input id="faceInputB" type="text" placeholder="Type…" autocomplete="off">
+            <button class="btn btn-secondary" type="submit">Translate</button>
+          </form>
+        </div>
+      </div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+
+  <!-- QUICK -->
+  <section id="view-quick" class="view hidden">
+    <div class="card">
+      <h2>⚡ Quick Voice Translate</h2>
+      <div class="lang-pair">
+        <select id="quickFrom"></select>
+        <button id="quickSwapBtn" class="btn btn-ghost btn-small" type="button">⇄</button>
+        <select id="quickTo"></select>
+      </div>
+      <textarea id="quickInput" rows="3" placeholder="Speak or type here…"></textarea>
+      <div class="row-gap">
+        <button id="quickMicBtn" class="btn btn-primary" type="button">🎙️ Speak</button>
+        <button id="quickTranslateBtn" class="btn btn-secondary" type="button">Translate</button>
+      </div>
+      <div id="quickOutput" class="quick-output"></div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+
+  <!-- CONTACTS -->
+  <section id="view-contacts" class="view hidden">
+    <div class="card">
+      <h2>⭐ Contacts</h2>
+      <div id="contactsBody"></div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+
+  <!-- HISTORY -->
+  <section id="view-history" class="view hidden">
+    <div class="card">
+      <h2>🕘 History</h2>
+      <div id="historyBody"></div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+
+  <!-- PLANS + SETTINGS -->
+  <section id="view-plans" class="view hidden">
+    <div class="card">
+      <h2>💎 Plans</h2>
+      <div id="plansBody"></div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+
+  <section id="view-settings" class="view hidden">
+    <div class="card">
+      <h2>⚙️ Settings &amp; Privacy</h2>
+      <div id="settingsBody"></div>
+      <button class="btn btn-ghost" data-back type="button">← Back</button>
+    </div>
+  </section>
+</main>
+
+<nav class="bottom-nav">
+  <button data-nav="home" class="on" type="button">🏠<span>Home</span></button>
+  <button data-nav="face" type="button">👥<span>Face</span></button>
+  <button data-nav="quick" type="button">⚡<span>Quick</span></button>
+  <button data-nav="plans" type="button">💎<span>Plans</span></button>
+  <button data-nav="settings" type="button">⚙️<span>Settings</span></button>
+</nav>
+
+<!-- AUTH MODAL -->
+<div id="authModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <button class="modal-close" id="authClose" type="button" aria-label="Close">✕</button>
+    <h2 id="authTitle">Welcome to VoiceBridge AI</h2>
+    <div class="tabs">
+      <button id="tabLogin" class="tab on" type="button">Sign In</button>
+      <button id="tabSignup" class="tab" type="button">Create Account</button>
+    </div>
+    <form id="authForm">
+      <label class="field hidden" id="authNameField"><span>Your name</span>
+        <input id="authName" type="text" autocomplete="name" placeholder="Your name">
+      </label>
+      <label class="field"><span>Mobile number or email</span>
+        <input id="authIdentifier" type="text" autocomplete="username" placeholder="9876543210 or you@email.com">
+      </label>
+      <label class="field"><span>Password</span>
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="Minimum 6 characters">
+      </label>
+      <div id="signupExtra" class="hidden">
+        <label class="field"><span>Country</span>
+          <input id="authCountry" type="text" autocomplete="country-name" placeholder="India">
+        </label>
+        <label class="field"><span>Preferred language</span>
+          <select id="authLang"></select>
+        </label>
+        <div class="field"><span>Avatar colour</span>
+          <div id="colorRow" class="color-row"></div>
+        </div>
+      </div>
+      <p class="form-error hidden" id="authError"></p>
+      <button class="btn btn-primary btn-big" id="authSubmit" type="submit">Sign In</button>
+    </form>
+    <p class="hint">OTP and Google login need provider setup by the app owner and are not live yet — mobile/email + password works now. Joining a call never needs an account.</p>
+  </div>
 </div>
 
-<!-- ============ AUTH ============ -->
-<main id="authView" class="auth-wrap">
-  <div class="auth-glow" aria-hidden="true"></div>
-  <div class="auth-card">
-    <div class="auth-top">
-      <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
-      <div class="lang-row" role="group" aria-label="Language">
-        <button type="button" class="lang-btn" data-lang="en">EN</button>
-        <button type="button" class="lang-btn" data-lang="hi">Hindi</button>
-        <button type="button" class="lang-btn" data-lang="hinglish">Hinglish</button>
-      </div>
-    </div>
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 64 48" width="64" height="48"><path d="M32 10 C26 4, 14 2, 4 5 L4 40 C14 37, 26 39, 32 45 C38 39, 50 37, 60 40 L60 5 C50 2, 38 4, 32 10 Z" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round"/><path d="M32 10 L32 45" stroke="#c9a227" stroke-width="3.5"/></svg>
-      </div>
-      <h1>HML Library</h1>
-      <p class="subtitle">Seats · Lockers · Enquiries · Focus Timer</p>
-      <p class="auth-features" aria-label="What this app does">
-        <span>🪑 Live Seat Map</span><span>🔐 Lockers</span><span>📞 Enquiries</span><span>⏱️ Focus Timer</span><span>💬 WhatsApp Reminders</span>
-      </p>
-      <p class="hint">📱 Phone par bhi pura dashboard — seats, fees, attendance sab server par safe save hota hai.</p>
-      <p class="legend-line" aria-label="Seat colours">
-        <span class="badge boy">♂ Boy · Red</span>
-        <span class="badge girl">♀ Girl · Blue</span>
-        <span class="badge available">✓ Available · Green</span>
-        <span class="badge reserved">◐ Reserved · Yellow</span>
-        <span class="badge unavailable">✕ Unavailable · Grey</span>
-      </p>
-    </div>
-
-    <div class="tabs" role="tablist" aria-label="Sign in options">
-      <button type="button" class="tab active" data-tab="signin" data-i18n="tabSignIn">Sign In</button>
-      <button type="button" class="tab" data-tab="signup" data-i18n="tabSignUp">Naya Account Banao</button>
-      <button type="button" class="tab" data-tab="student" data-i18n="tabStudent">Student Portal</button>
-    </div>
-
-    <p id="authError" class="error hidden" role="alert"></p>
-    <p id="authOk" class="ok hidden" role="status"></p>
-
-    <form id="signinForm" class="auth-form">
-      <label><span data-i18n="identifier">Mobile Number or Email</span>
-        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
-      <label><span data-i18n="password">Password</span>
-        <input name="password" type="password" autocomplete="current-password" required></label>
-      <label class="check"><input name="keepSignedIn" type="checkbox" checked>
-        <span data-i18n="keepSignedIn">Keep me signed in on this device</span></label>
-      <button class="primary" type="submit" data-i18n="signInBtn">Library Mein Sign In Karo</button>
-      <p class="hint"><button type="button" id="forgotBtn" class="link-btn">Forgot password?</button></p>
-    </form>
-
-    <form id="forgotForm" class="auth-form hidden">
-      <h2 class="form-title">Reset Password</h2>
-      <p class="hint">Enter your registered mobile or email. A reset link/code can only be sent if email/SMS is configured on the server — if it is not, you will see that clearly here.</p>
-      <label><span>Mobile Number or Email</span>
-        <input name="identifier" autocomplete="username" required placeholder="9876543210 / you@email.com"></label>
-      <button class="primary" type="submit">Request Password Reset</button>
-      <p class="hint"><button type="button" id="forgotBackBtn" class="link-btn">← Back to Sign In</button></p>
-    </form>
-
-    <form id="resetConfirmForm" class="auth-form hidden">
-      <h2 class="form-title">Naya Password Banao</h2>
-      <p class="hint">Email link se aaye ho. Naya password banao, phir sign in karo.</p>
-      <label><span>New Password (min 6)</span>
-        <input name="newPassword" type="password" autocomplete="new-password" required minlength="6"></label>
-      <label><span>Confirm New Password</span>
-        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6"></label>
-      <button class="primary" type="submit">Password Save Karo</button>
-      <p class="hint"><button type="button" id="resetBackBtn" class="link-btn">← Back to Sign In</button></p>
-    </form>
-
-    <form id="signupForm" class="auth-form hidden">
-      <label><span data-i18n="libraryName">Library Name</span>
-        <input name="libraryName" required maxlength="120" placeholder="e.g. Sharma Study Library"></label>
-      <label><span data-i18n="ownerName">Owner Name</span>
-        <input name="ownerName" required maxlength="120" placeholder="Your full name"></label>
-      <label><span data-i18n="mobile">Mobile Number</span>
-        <input name="mobile" required inputmode="tel" autocomplete="tel" placeholder="9876543210"></label>
-      <label><span data-i18n="emailOptional">Email (Optional)</span>
-        <input name="email" type="email" autocomplete="email" placeholder="you@email.com"></label>
-      <label><span data-i18n="createPassword">Create Password (min 6)</span>
-        <input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
-      <label><span data-i18n="confirmPassword">Confirm Password</span>
-        <input name="confirmPassword" type="password" autocomplete="new-password" required minlength="6"></label>
-      <button class="primary" type="submit" data-i18n="signUpBtn">Account Banao aur Shuru Karo</button>
-      <p class="hint">Account bante hi dashboard khul jayega — koi wait nahi. Ye app ek hi library ke liye hai.</p>
-    </form>
-
-    <form id="studentForm" class="auth-form hidden">
-      <label><span data-i18n="selectLibrary">Select Library</span>
-        <select name="libraryId" id="librarySelect" required>
-          <option value="">— Select Library —</option>
-        </select></label>
-      <label><span data-i18n="studentId">Student ID / Roll No</span>
-        <input name="studentId" required placeholder="STU-001" class="upper"></label>
-      <label><span data-i18n="registeredMobile">Registered Mobile Number</span>
-        <input name="mobile" required inputmode="tel" placeholder="9876543210"></label>
-      <button class="primary" type="submit" data-i18n="studentBtn">Student Portal Kholo</button>
-      <p class="hint" data-i18n="studentHint">Your Student ID is given by your library owner (e.g. STU-001).</p>
-    </form>
-
-  </div>
-</main>
-
-<!-- ============ STUDENT PORTAL ============ -->
-<main id="studentView" class="hidden">
-  <header class="topbar">
-    <div><strong id="studentLibraryName">Library</strong> <span class="muted">· Student Portal</span></div>
-    <div class="topbar-right">
-      <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
-      <button id="studentSignOut" class="ghost" type="button">Sign Out</button>
-    </div>
-  </header>
-  <section class="page" id="studentContent"></section>
-</main>
-
-<!-- ============ OWNER DASHBOARD ============ -->
-<main id="dashboardView" class="app-shell hidden">
-  <aside class="sidebar" aria-label="Owner navigation">
-    <div class="side-brand">📚 <strong id="sideLibraryName">Library</strong><span id="sideOwnerName"></span></div>
-    <nav class="sidenav" id="sidenav">
-      <button type="button" data-section="overview" class="active">📊 Overview</button>
-      <button type="button" data-section="seats">🪑 Seat Map</button>
-      <button type="button" data-section="students">🎓 Students</button>
-      <button type="button" data-section="branches">🏢 Branches &amp; Lockers</button>
-      <button type="button" data-section="enquiries" id="enquiriesNavBtn">📞 Enquiries</button>
-      <button type="button" data-section="focus">⏱️ Focus Timer</button>
-      <button type="button" data-section="shifts">🕐 Shifts</button>
-      <button type="button" data-section="attendance">✅ Attendance</button>
-      <button type="button" data-section="fees" id="feesNavBtn">💰 Fees &amp; Reminders</button>
-      <button type="button" data-section="whatsapp" id="whatsappNavBtn">💬 WhatsApp Reminders</button>
-      <button type="button" data-section="finance">📈 Finance</button>
-      <button type="button" data-section="calculator">🧮 Pro-Rata</button>
-      <button type="button" data-section="broadcast">📣 Broadcast</button>
-      <button type="button" data-section="chat" id="chatNavBtn">💬 Chat / Complaints</button>
-      <button type="button" data-section="insights">💡 Insights</button>
-      <button type="button" data-section="notifications" id="notifNavBtn">🔔 Notifications</button>
-      <button type="button" data-section="receipts">🧾 Receipts</button>
-      <button type="button" data-section="settings">⚙️ Settings &amp; Data</button>
-    </nav>
-  </aside>
-  <div class="main-col">
-    <header class="topbar">
-      <div>
-        <strong id="dashLibraryName">Library</strong>
-        <span class="muted" id="dashOwnerName"></span>
-      </div>
-      <div class="topbar-right">
-        <span id="saveStatus" class="muted" role="status"></span>
-        <button type="button" class="ghost quick-action" id="quickSearchBtn" aria-label="Search students">🔎 <span>Student Search</span></button>
-        <button type="button" class="ghost quick-action" id="quickAddBtn" aria-label="Add a new student">➕ <span>Add Student</span></button>
-        <button type="button" class="ghost quick-action wa-quick" id="quickWaBtn" aria-label="Open WhatsApp Reminder Centre">💬 <span>WhatsApp Reminders</span></button>
-        <button type="button" class="ghost theme-toggle" aria-label="Toggle dark or light theme">🌙 Dark</button>
-        <button id="signOutBtn" class="ghost" type="button">Sign Out</button>
-      </div>
-    </header>
-    <div class="page notice-page"><div id="ownerNotice"></div></div>
-    <section class="page" id="dashboardContent"></section>
-  </div>
-  <nav id="mobileNav" class="mobile-nav" aria-label="Quick navigation">
-    <button type="button" data-mobile-section="overview"><span aria-hidden="true">🏠</span>Home</button>
-    <button type="button" data-mobile-section="seats"><span aria-hidden="true">🪑</span>Seats</button>
-    <button type="button" data-mobile-section="students"><span aria-hidden="true">🎓</span>Students</button>
-    <button type="button" data-mobile-section="fees"><span aria-hidden="true">💰</span>Fees</button>
-    <button type="button" id="mobileMoreBtn" aria-expanded="false" aria-label="More menu"><span aria-hidden="true">☰</span>More</button>
-  </nav>
-</main>
-
-<!-- Generic modal -->
-<div id="modalBackdrop" class="modal-backdrop hidden">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <div class="sheet-handle" aria-hidden="true"></div>
-    <div class="modal-head">
-      <h3 id="modalTitle"></h3>
-      <button type="button" class="ghost icon-btn" id="modalClose" aria-label="Close dialog">✕</button>
-    </div>
-    <form id="modalForm"></form>
+<div id="installModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <button class="modal-close" id="installClose" type="button" aria-label="Close">✕</button>
+    <h2>📱 Install VoiceBridge AI</h2>
+    <div id="installSteps"></div>
   </div>
 </div>
 
-<div id="printArea" class="hidden" aria-hidden="true"></div>
+<div id="toast" class="toast hidden"></div>
 <script src="/app.js" defer></script>
 </body>
 </html>

@@ -4,76 +4,86 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   normaliseIdentifier, isValidIdentifier, hashPassword, verifyPassword,
-  newSessionToken, hashToken, newId, safeEqualString, maskEmail, maskIdentifier,
-  generateTotpSecret, verifyTotp, otpauthUri, generateRecoveryCodes,
-  hashRecoveryCode, findRecoveryCodeIndex,
+  newToken, hashToken, newId, newRoomCode,
 } = require('./security');
-const {
-  defaultWorkspace, sanitiseWorkspace, computeFeeReminders, computeAnalytics, applyMonthlyFeeCycle,
-  sanitiseWhatsappSchedule, buildWhatsappQueue,
-  whatsappQueueStats,
-} = require('./workspace');
+const { LANGUAGES, LANG_CODES, createTranslator, TranslateError } = require('./translate');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-const STATIC = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
-  '/index.html': ['index.html', 'text/html; charset=utf-8'],
-  '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
-  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
-  // PWA: installable phone app, same website data/accounts.
-  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
-  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
-  '/icons/icon.svg': ['icons/icon.svg', 'image/svg+xml; charset=utf-8'],
-  '/icons/maskable.svg': ['icons/maskable.svg', 'image/svg+xml; charset=utf-8'],
+const SESSION_DAYS = 30;
+const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+const PRESENCE_MS = 20000;
+const AVATAR_COLORS = ['#2563eb', '#7c3aed', '#db2777', '#ea580c', '#059669', '#0891b2', '#4f46e5', '#be185d'];
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
 };
-const OWNER_COOKIE = 'loa_session';
-const STUDENT_COOKIE = 'loa_student_session';
-const ADMIN_COOKIE = 'loa_admin_session';
-const DEV_ADMIN_SETUP_CODE = 'dev-admin-setup'; // local dev only, never in production
-const MAX_BODY = 4 * 1024 * 1024; // whole-workspace PUT incl. branding images
 
-function createApp({ db, env = process.env } = {}) {
+function cleanText(value, max) {
+  return String(value == null ? '' : value).trim().slice(0, max);
+}
+
+function publicUser(user) {
+  if (!user) return null;
+  return {
+    id: user.id,
+    name: user.name,
+    identifier: user.identifier,
+    mobile: user.mobile || '',
+    country: user.country || '',
+    language: user.language || 'hi',
+    color: user.color || AVATAR_COLORS[0],
+    plan: user.plan || 'free',
+    historyConsent: user.historyConsent !== false,
+    createdAt: user.createdAt,
+  };
+}
+
+function createApp({ db, env = process.env, translator = null } = {}) {
   if (!db) throw new Error('createApp requires a db adapter');
-  const authAttempts = new Map(); // ip+identifier -> {count, resetAt}
+  const translate = translator || createTranslator({ db, env });
+  const isProd = env.NODE_ENV === 'production';
+  const authAttempts = new Map(); // ip -> {count, resetAt}
 
-  function securityHeaders(res) {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Referrer-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'self'; form-action 'self'");
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (env.NODE_ENV === 'production') {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
+  function sendJson(res, status, body) {
+    const payload = JSON.stringify(body);
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(payload),
+      'Cache-Control': 'no-store',
+    });
+    res.end(payload);
   }
 
-  function sendJson(res, status, body, extraHeaders = {}) {
-    securityHeaders(res);
-    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...extraHeaders });
-    res.end(JSON.stringify(body));
+  function fail(res, status, error) {
+    sendJson(res, status, { ok: false, error });
   }
-  function fail(res, status, message) { sendJson(res, status, { error: message }); }
 
   function readBody(req) {
     return new Promise((resolve, reject) => {
-      let size = 0;
-      let rejected = false;
       const chunks = [];
+      let size = 0;
       req.on('data', (chunk) => {
         size += chunk.length;
-        if (size > MAX_BODY) {
-          // Respond 413 cleanly instead of destroying the socket (mobile
-          // clients otherwise see a bare network error, not the reason).
-          if (!rejected) { rejected = true; reject(Object.assign(new Error('Data bahut bada hai. Badi photo/logo hata kar phir save karo.'), { status: 413 })); }
+        if (size > 256 * 1024) {
+          reject(Object.assign(new Error('Request too large.'), { status: 413 }));
+          req.destroy();
           return;
         }
         chunks.push(chunk);
       });
       req.on('end', () => {
         if (!chunks.length) return resolve({});
-        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-        catch { reject(Object.assign(new Error('Invalid JSON body.'), { status: 400 })); }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          reject(Object.assign(new Error('Invalid JSON body.'), { status: 400 }));
+        }
       });
       req.on('error', reject);
     });
@@ -83,1686 +93,565 @@ function createApp({ db, env = process.env } = {}) {
     const out = {};
     for (const part of String(req.headers.cookie || '').split(';')) {
       const idx = part.indexOf('=');
-      if (idx > 0) {
-        const raw = part.slice(idx + 1).trim();
-        try { out[part.slice(0, idx).trim()] = decodeURIComponent(raw); }
-        catch { out[part.slice(0, idx).trim()] = raw; } // malformed cookie must not 500 every route
-      }
+      if (idx > 0) out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
     }
     return out;
   }
 
-  function cookieHeader(req, name, value, maxAgeSeconds) {
-    const secure = env.NODE_ENV === 'production' || req.headers['x-forwarded-proto'] === 'https';
-    const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax', `Max-Age=${maxAgeSeconds}`];
-    if (secure) parts.push('Secure');
+  function sessionCookie(token, maxAgeSec) {
+    const parts = [
+      `vb_session=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAgeSec}`,
+    ];
+    if (isProd) parts.push('Secure');
     return parts.join('; ');
   }
 
-  function rateLimited(req, key) {
+  async function currentUser(req) {
+    const token = parseCookies(req).vb_session;
+    if (!token) return null;
+    const session = await db.get('sessions', hashToken(token));
+    if (!session || new Date(session.expiresAt).getTime() < Date.now()) return null;
+    return db.get('users', session.userId);
+  }
+
+  async function startSession(res, userId) {
+    const token = newToken();
+    await db.put('sessions', hashToken(token), {
+      userId,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    res.setHeader('Set-Cookie', sessionCookie(token, SESSION_DAYS * 24 * 60 * 60));
+  }
+
+  function rateLimited(req) {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0].trim();
     const now = Date.now();
-    const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    const id = `${fwd || req.socket.remoteAddress || 'unknown'}|${key}`;
-    if (authAttempts.size > 5000) { // prune expired so the map cannot leak
-      for (const [k, v] of authAttempts) if (v.resetAt < now) authAttempts.delete(k);
-    }
-    const entry = authAttempts.get(id);
+    const entry = authAttempts.get(ip);
     if (!entry || entry.resetAt < now) {
-      authAttempts.set(id, { count: 1, resetAt: now + 15 * 60 * 1000 });
+      authAttempts.set(ip, { count: 1, resetAt: now + 10 * 60 * 1000 });
       return false;
     }
     entry.count += 1;
-    return entry.count > 30; // 30 auth attempts per 15 minutes per IP+identifier
+    return entry.count > 30;
   }
 
-  async function requireOwner(req, res) {
-    const token = parseCookies(req)[OWNER_COOKIE];
-    if (!token) { fail(res, 401, 'Sign in required.'); return null; }
-    const session = await db.getSession(hashToken(token));
-    if (!session || new Date(session.expiresAt).getTime() < Date.now()) {
-      fail(res, 401, 'Session expired. Please sign in again.');
-      return null;
-    }
-    const account = await db.getAccountById(session.accountId);
-    if (!account) { fail(res, 401, 'Session expired. Please sign in again.'); return null; }
-    return account;
+  /* ---------------- rooms ---------------- */
+
+  async function getRoom(code) {
+    const room = await db.get('rooms', String(code || '').toUpperCase());
+    if (!room) return null;
+    if (Date.now() - new Date(room.createdAt).getTime() > ROOM_TTL_MS) return null;
+    return room;
   }
 
-  // Single-library app: there is no approval gate. Any legacy
-  // approvalStatus value (pending/rejected/suspended) is ignored for
-  // sign-in so the one library owner is never locked out.
-  function approvalStatusOf(a) {
-    return ['pending', 'approved', 'rejected', 'suspended'].includes(a && a.approvalStatus)
-      ? a.approvalStatus : 'approved';
-  }
-  function isApproved(a) { return Boolean(a); } // no approval gate in single-library mode
-  function approvalMessage(a) { return 'Please sign in again.'; }
-
-  /* Audit + login events: identifiers are masked, secrets never logged.
-     Logging must never break the request it describes. */
-  async function audit(action, actorType, actorId, details = {}) {
-    try {
-      if (db.createAudit) {
-        await db.createAudit({ id: newId(), action, actorType, actorId: actorId || null, details });
-      }
-    } catch { /* audit is best-effort */ }
-  }
-  async function loginEvent(actorType, identifier, success, reason = '', accountId = null) {
-    try {
-      if (db.createLoginEvent) {
-        await db.createLoginEvent({
-          id: newId(), actorType, accountId,
-          identifierMasked: maskIdentifier(identifier), success, reason,
-        });
-      }
-    } catch { /* best-effort */ }
+  async function roomMembers(code) {
+    const all = await db.list('members');
+    return all.filter((m) => m.roomCode === code);
   }
 
-  /* Platform settings (admin-managed): branding, plans, non-secret
-     integration config/templates. Secret-looking keys are stripped. */
-  function defaultPlatformSettings() {
+  function publicMember(member) {
     return {
-      branding: {
-        platformName: 'HML Library', logoUrl: '',
-        primaryColor: '#4f46e5', secondaryColor: '#0ea5e9',
-        supportEmail: '', supportPhone: '',
-      },
-      plans: [],
-      integrations: {
-        razorpay: { enabled: false, displayName: '' },
-        email: { enabled: false, fromName: '' },
-        customDomain: '',
-      },
-      templates: { email: [] },
-    };
-  }
-  const SECRET_KEY = /(secret|token|password|passwd|api[-_]?key|access[-_]?key|private|credential|authorization)/i;
-  function stripSecrets(value, depth = 0) {
-    if (depth > 4 || value === null || typeof value !== 'object') {
-      return typeof value === 'string' ? value.slice(0, 2000) : value;
-    }
-    if (Array.isArray(value)) return value.slice(0, 100).map((v) => stripSecrets(v, depth + 1));
-    const out = {};
-    for (const [k, v] of Object.entries(value).slice(0, 50)) {
-      if (SECRET_KEY.test(k)) continue;
-      out[k.slice(0, 60)] = stripSecrets(v, depth + 1);
-    }
-    return out;
-  }
-  function sanitisePlan(raw) {
-    const plan = (raw && typeof raw === 'object') ? raw : {};
-    const name = typeof plan.name === 'string' ? plan.name.trim().slice(0, 80) : '';
-    if (!name) return null;
-    const monthlyFee = Number(plan.monthlyFee ?? plan.price);
-    const id = (typeof plan.id === 'string' && plan.id.trim()
-      ? plan.id.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-')
-      : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')) || newId();
-    return {
-      id,
-      name,
-      monthlyFee: Number.isFinite(monthlyFee) ? Math.max(0, Math.round(monthlyFee * 100) / 100) : 0,
-      maxSeats: Number.isFinite(Number(plan.maxSeats)) && Number(plan.maxSeats) > 0
-        ? Math.round(Number(plan.maxSeats)) : null,
-      maxStudents: Number.isFinite(Number(plan.maxStudents)) && Number(plan.maxStudents) > 0
-        ? Math.round(Number(plan.maxStudents)) : null,
-      price: Number.isFinite(monthlyFee) ? Math.max(0, Math.round(monthlyFee * 100) / 100) : 0,
-      durationDays: Number.isFinite(Number(plan.durationDays)) && Number(plan.durationDays) > 0
-        ? Math.round(Number(plan.durationDays)) : 30,
-      features: Array.isArray(plan.features)
-        ? plan.features.slice(0, 30).map((f) => String(f).slice(0, 200)) : [],
-      active: plan.active !== false,
-    };
-  }
-  function sanitisePlatformSettings(input, existing) {
-    const base = existing || defaultPlatformSettings();
-    const src = stripSecrets((input && typeof input === 'object') ? input : {});
-    const flat = {};
-    for (const k of ['platformName', 'supportEmail', 'supportPhone', 'logoUrl', 'primaryColor', 'secondaryColor']) {
-      if (typeof src[k] === 'string') flat[k] = src[k];
-    }
-    const branding = { ...base.branding, ...((src.branding && typeof src.branding === 'object') ? src.branding : {}), ...flat };
-    for (const key of Object.keys(branding)) {
-      branding[key] = typeof branding[key] === 'string' ? branding[key].slice(0, 500) : '';
-    }
-    const integrations = {
-      razorpay: { ...base.integrations.razorpay, ...((src.integrations || {}).razorpay || {}) },
-      email: { ...base.integrations.email, ...((src.integrations || {}).email || {}) },
-      customDomain: typeof (src.integrations || {}).customDomain === 'string'
-        ? src.integrations.customDomain.slice(0, 253) : base.integrations.customDomain,
-    };
-    const templates = {
-      email: Array.isArray((src.templates || {}).email)
-        ? src.templates.email.slice(0, 50) : base.templates.email,
-    };
-    const plans = Array.isArray(src.plans)
-      ? src.plans.map(sanitisePlan).filter(Boolean).slice(0, 50) : base.plans;
-    const general = { ...(base.general || {}) };
-    if (Number.isFinite(Number(src.defaultMonthlyFee))) general.defaultMonthlyFee = Math.max(0, Number(src.defaultMonthlyFee));
-    if (Number.isFinite(Number(src.trialDays))) general.trialDays = Math.max(0, Math.round(Number(src.trialDays)));
-    if (typeof src.banner === 'string') general.banner = src.banner.slice(0, 1000);
-    if (typeof src.signupsOpen === 'boolean') general.signupsOpen = src.signupsOpen;
-    if (typeof src.maintenanceMode === 'boolean') general.maintenanceMode = src.maintenanceMode;
-    return {
-      branding, plans, integrations, templates, general,
-      // Flat mirrors so the admin form reads back exactly what it saved.
-      platformName: branding.platformName, supportEmail: branding.supportEmail,
-      supportPhone: branding.supportPhone, logoUrl: branding.logoUrl,
-      primaryColor: branding.primaryColor, secondaryColor: branding.secondaryColor,
-      defaultMonthlyFee: general.defaultMonthlyFee ?? '', trialDays: general.trialDays ?? '',
-      banner: general.banner || '', signupsOpen: general.signupsOpen !== false,
-      maintenanceMode: Boolean(general.maintenanceMode),
-    };
-  }
-  async function getPlatformSettings() {
-    const stored = db.getPlatformSettings ? await db.getPlatformSettings() : null;
-    return sanitisePlatformSettings(stored || {}, defaultPlatformSettings());
-  }
-
-  /* Integration status: env presence only, values never exposed. A
-     configured integration is 'configured-unverified', never claimed live
-     until a real provider call succeeds. */
-  function integrationStatus() {
-    const has = (name) => Boolean(typeof env[name] === 'string' && env[name].trim());
-    const entry = (configured, requiredEnv) => ({
-      configured,
-      live: false,
-      status: configured ? 'configured-unverified' : 'not-configured',
-      requiredEnv,
-    });
-    return {
-      razorpay: entry(has('RAZORPAY_KEY_ID') && has('RAZORPAY_KEY_SECRET'),
-        ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET']),
-      email: entry(has('RESEND_API_KEY') && has('EMAIL_FROM'),
-        ['RESEND_API_KEY', 'EMAIL_FROM']),
-      customDomain: entry(has('CUSTOM_DOMAIN'), ['CUSTOM_DOMAIN']),
-    };
-  }
-  function integrationNotConfigured(res, name, status) {
-    return sendJson(res, 503, {
-      error: `${name} is not configured on the server yet. Add ${status.requiredEnv.join(' and ')} in the server environment. Nothing was sent or simulated.`,
-      code: 'INTEGRATION_NOT_CONFIGURED',
-      integration: name.toLowerCase(),
-      configured: false,
-      requiredEnv: status.requiredEnv,
-    });
-  }
-
-  // Load a tenant workspace migrated to schema v2. Legacy data is migrated
-  // (and persisted once) without conflict validation so old data always
-  // loads; the owner's next PUT re-validates conflicts.
-  async function loadWorkspace(account) {
-    let workspace = await db.getWorkspace(account.id);
-    if (!workspace) {
-      workspace = await db.saveWorkspace(account.id, defaultWorkspace(account));
-      return workspace;
-    }
-    const wa = workspace.data && workspace.data.whatsapp;
-    if (!workspace.data || workspace.data.schemaVersion !== 2
-      || !wa || !wa.schedule || !Array.isArray(wa.queue)) {
-      // Legacy workspace, or one stored before WhatsApp schedule/queue
-      // existed: migrate once so defaults are present everywhere.
-      const migrated = sanitiseWorkspace(workspace.data || {}, account, { validateConflicts: false });
-      workspace = await db.saveWorkspace(account.id, migrated);
-    }
-    // Monthly fee cycle: 1 tarikh (ya owner ki due date) par nayi fees
-    // apne aap pending. Duplicate nahi hota, history safe rehti hai.
-    const cleanWs = sanitiseWorkspace(workspace.data || {}, account, { validateConflicts: false });
-    const cycle = applyMonthlyFeeCycle(cleanWs);
-    if (cycle.changed) workspace = await db.saveWorkspace(account.id, cleanWs);
-    else workspace = { ...workspace, data: cleanWs };
-    return workspace;
-  }
-
-  // Merge server-side chat/notifications into an owner PUT so a stale
-  // browser tab can never erase a student message or admin notification
-  // that arrived after the tab loaded. Owner edits (reply/resolve/read)
-  // still win for records the tab already knew about.
-  function mergeServerOwned(clean, existing) {
-    const convById = new Map((clean.conversations || []).map((c) => [c.id, c]));
-    for (const old of existing.conversations || []) {
-      const cur = convById.get(old.id);
-      if (!cur) { clean.conversations.push(old); continue; }
-      const known = new Set(cur.messages.map((m) => m.id));
-      const fresh = old.messages.filter((m) => !known.has(m.id));
-      if (fresh.length) {
-        cur.messages = [...cur.messages, ...fresh]
-          .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-        if (fresh.some((m) => m.sender === 'student')) cur.status = 'open';
-        cur.updatedAt = old.updatedAt > cur.updatedAt ? old.updatedAt : cur.updatedAt;
-      }
-    }
-    const notifIds = new Set((clean.notifications || []).map((n) => n.id));
-    for (const old of existing.notifications || []) {
-      if (!notifIds.has(old.id)) clean.notifications.push(old);
-    }
-    // Student-saved focus sessions survive a stale owner tab.
-    const focusIds = new Set((clean.focusSessions || []).map((f) => f.id));
-    for (const old of existing.focusSessions || []) {
-      if (!focusIds.has(old.id)) clean.focusSessions.push(old);
-    }
-    return clean;
-  }
-  async function requireStudent(req, res) {
-    const token = parseCookies(req)[STUDENT_COOKIE];
-    if (!token) { fail(res, 401, 'Student sign in required.'); return null; }
-    const session = await db.getStudentSession(hashToken(token));
-    if (!session || new Date(session.expiresAt).getTime() < Date.now()) {
-      fail(res, 401, 'Session expired. Please sign in again.');
-      return null;
-    }
-    const account = await db.getAccountById(session.accountId);
-    if (!account || !isApproved(account)) {
-      fail(res, 403, account ? approvalMessage(account) : 'Student record not found. Please contact your library.');
-      return null;
-    }
-    const workspace = await loadWorkspace(account);
-    const student = (workspace.data.students || []).find(
-      (st) => String(st.studentId).toUpperCase() === String(session.studentId).toUpperCase());
-    if (!student) { fail(res, 401, 'Student record not found. Please contact your library.'); return null; }
-    if ((student.membershipStatus || 'active') !== 'active') {
-      fail(res, 403, 'Your membership is not active. Please contact your library.');
-      return null;
-    }
-    return { account, workspace, student };
-  }
-  function currentMonth() { return new Date().toISOString().slice(0, 7); } // 'YYYY-MM'
-  function validMonth(v) {
-    return typeof v === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(v) ? v : null;
-  }
-  async function ownerFeeStatus(account, month) {
-    const monthlyFee = Number(account.monthlyFee) || 0;
-    const payment = await db.getFeePayment(account.id, month);
-    return {
-      monthlyFee,
-      month,
-      feePaid: Boolean(payment),
-      feeDue: monthlyFee > 0 && !payment,
-      feePaidAt: payment ? payment.paidAt : null,
-      feePaidAmount: payment ? payment.amount : null,
+      id: member.id,
+      name: member.name,
+      language: member.language,
+      color: member.color,
+      isGuest: !member.userId,
+      online: Date.now() - new Date(member.lastSeenAt).getTime() < PRESENCE_MS,
+      joinedAt: member.joinedAt,
     };
   }
 
-  // Owner email/Gmail is never included in any non-admin response.
-  function publicAccount(a) {
-    return {
-      id: a.id, libraryName: a.libraryName, ownerName: a.ownerName, mobile: a.mobile,
-      approvalStatus: 'approved',
-      planId: a.planId || null,
-      subscriptionStatus: a.subscriptionStatus || 'active',
-      monthlyFee: Number(a.monthlyFee) || 0,
-    };
+  async function memberFromRequest(req, code) {
+    const token = req.headers['x-member-token'];
+    if (!token) return null;
+    const members = await roomMembers(code);
+    const hashed = hashToken(String(token));
+    return members.find((m) => m.tokenHash === hashed) || null;
   }
 
-  async function startOwnerSession(req, res, account, keepSignedIn) {
-    const token = newSessionToken();
-    const days = keepSignedIn ? 30 : 7;
-    await db.createSession({
-      tokenHash: hashToken(token), accountId: account.id,
-      expiresAt: new Date(Date.now() + days * 24 * 3600 * 1000).toISOString(),
-    });
-    return cookieHeader(req, OWNER_COOKIE, token, days * 24 * 3600);
-  }
-
-  /* ---------------- Admin ----------------
-     One admin password for the whole site, set up once with a one-time
-     setup code from ADMIN_SETUP_CODE. In production the code must be set
-     and strong (>= 16 chars) before setup is allowed at all; the dev-only
-     default works only outside production. */
-  function adminSetupCode() {
-    const configured = typeof env.ADMIN_SETUP_CODE === 'string' ? env.ADMIN_SETUP_CODE.trim() : '';
-    if (env.NODE_ENV === 'production') {
-      if (!configured || configured.length < 16 || configured === DEV_ADMIN_SETUP_CODE) return null;
-      return configured;
-    }
-    return configured || DEV_ADMIN_SETUP_CODE;
-  }
-
-  async function startAdminSession(req, accountDays = 7) {
-    const token = newSessionToken();
-    await db.createAdminSession({
+  async function addMember(room, { user, name, language }) {
+    const token = newToken();
+    const member = {
+      id: newId(),
+      roomCode: room.code,
+      userId: user ? user.id : null,
+      name: cleanText(name || (user && user.name) || 'Guest', 60) || 'Guest',
+      language: LANG_CODES.has(language) ? language : ((user && user.language) || 'hi'),
+      color: (user && user.color) || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
       tokenHash: hashToken(token),
-      expiresAt: new Date(Date.now() + accountDays * 24 * 3600 * 1000).toISOString(),
-    });
-    return cookieHeader(req, ADMIN_COOKIE, token, accountDays * 24 * 3600);
-  }
-
-  async function requireAdmin(req, res) {
-    const token = parseCookies(req)[ADMIN_COOKIE];
-    if (!token) { fail(res, 401, 'Admin sign in required.'); return null; }
-    const session = await db.getAdminSession(hashToken(token));
-    if (!session || new Date(session.expiresAt).getTime() < Date.now()) {
-      fail(res, 401, 'Admin session expired. Please sign in again.');
-      return null;
-    }
-    return { tokenHash: hashToken(token) };
-  }
-
-  async function handleAdminSetup(req, res) {
-    const body = await readBody(req);
-    if (rateLimited(req, 'admin-setup')) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    if (await db.getAdmin()) return fail(res, 409, 'Admin is already set up. Use Admin Login.');
-    const expected = adminSetupCode();
-    if (!expected) {
-      return fail(res, 503, 'Admin setup is not enabled. Set a strong ADMIN_SETUP_CODE (16+ characters) in the server environment first.');
-    }
-    const setupCode = typeof body.setupCode === 'string' ? body.setupCode.trim() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    const confirm = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
-    if (!safeEqualString(setupCode, expected)) return fail(res, 401, 'Setup code is incorrect.');
-    if (password.length < 8) return fail(res, 400, 'Admin password must be at least 8 characters.');
-    if (confirm && confirm !== password) return fail(res, 400, 'Passwords do not match.');
-    const created = await db.createAdmin({
-      passwordHash: await hashPassword(password),
-      createdAt: new Date().toISOString(),
-    });
-    if (!created) return fail(res, 409, 'Admin is already set up. Use Admin Login.');
-    await audit('admin.setup', 'admin', null, {});
-    await loginEvent('admin', 'admin', true, 'setup');
-    const cookie = await startAdminSession(req);
-    return sendJson(res, 201, { ok: true, admin: true }, { 'Set-Cookie': cookie });
-  }
-
-  async function handleAdminSignin(req, res) {
-    const body = await readBody(req);
-    if (rateLimited(req, 'admin-signin')) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    const password = typeof body.password === 'string' ? body.password : '';
-    const admin = await db.getAdmin();
-    if (!admin) return fail(res, 409, 'Admin is not set up yet. Complete Admin Setup first.');
-    if (!password || !(await verifyPassword(password, admin.passwordHash))) {
-      await loginEvent('admin', 'admin', false, 'bad-password');
-      return fail(res, 401, 'Admin password is incorrect.');
-    }
-    if (admin.mfaEnabled) {
-      const code = typeof body.totp === 'string' ? body.totp
-        : (typeof body.code === 'string' ? body.code : '');
-      const recovery = typeof body.recoveryCode === 'string' ? body.recoveryCode : '';
-      let mfaOk = false;
-      if (code && admin.mfaSecret && verifyTotp(admin.mfaSecret, code)) {
-        mfaOk = true;
-      } else if (recovery) {
-        const idx = findRecoveryCodeIndex(recovery, admin.recoveryCodeHashes || []);
-        if (idx >= 0) {
-          const remaining = [...(admin.recoveryCodeHashes || [])];
-          remaining.splice(idx, 1); // one-time use
-          await db.updateAdminMfa({ recoveryCodeHashes: remaining });
-          mfaOk = true;
-        }
-      }
-      if (!mfaOk) {
-        await loginEvent('admin', 'admin', false, code || recovery ? 'bad-mfa-code' : 'mfa-required');
-        return sendJson(res, 401, {
-          error: code || recovery
-            ? 'The authenticator / recovery code is incorrect.'
-            : 'Enter the 6-digit code from your authenticator app.',
-          mfaRequired: true,
-        });
-      }
-    }
-    await loginEvent('admin', 'admin', true, '');
-    await audit('admin.signin', 'admin', null, {});
-    const cookie = await startAdminSession(req);
-    return sendJson(res, 200, { ok: true, admin: true, mfaEnabled: Boolean(admin.mfaEnabled) }, { 'Set-Cookie': cookie });
-  }
-
-  async function handleAdminLibraries(req, res, url) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
-    let rows = await db.listAccountsForAdmin();
-    if (q) {
-      rows = rows.filter((a) => [a.libraryName, a.ownerName, a.mobile]
-        .some((v) => String(v || '').toLowerCase().includes(q)));
-    }
-    const month = currentMonth();
-    const libraries = [];
-    for (const a of rows) {
-      const fee = await ownerFeeStatus(a, month);
-      const notifications = await db.listNotifications(a.id);
-      const last = notifications[0] || null;
-      let seatCount = a.seatCount || 0;
-      let activeStudentCount = a.activeStudentCount;
-      if (!seatCount || activeStudentCount === undefined) {
-        const ws = await db.getWorkspace(a.id);
-        const data = ws && ws.data ? ws.data : {};
-        seatCount = (data.seatLayout && Array.isArray(data.seatLayout.seats))
-          ? data.seatLayout.seats.length
-          : (Number(data.settings && data.settings.totalSeats) || 0);
-        const students = Array.isArray(data.students) ? data.students : [];
-        activeStudentCount = students.filter(
-          (st) => (st.membershipStatus || 'active') === 'active').length;
-      }
-      libraries.push({
-        id: a.id,
-        libraryName: a.libraryName,
-        ownerName: a.ownerName,
-        mobile: a.mobile,
-        emailMasked: maskEmail(a.email),
-        studentCount: a.studentCount || 0,
-        activeStudentCount: activeStudentCount || 0,
-        seatCount,
-        planId: a.planId || null,
-        subscriptionStatus: a.subscriptionStatus || 'active',
-        createdAt: a.createdAt || null,
-        approvalStatus: approvalStatusOf(a),
-        monthlyFee: fee.monthlyFee,
-        currentMonth: month,
-        feeDue: fee.feeDue,
-        feePaid: fee.feePaid,
-        feePaidAt: fee.feePaidAt,
-        lastNotification: last
-          ? { message: last.message, month: last.month, amount: last.amount, createdAt: last.createdAt, readAt: last.readAt }
-          : null,
-        notificationCount: notifications.length,
-      });
-    }
-    return sendJson(res, 200, {
-      libraries,
-      currentMonth: month,
-      pendingCount: libraries.filter((l) => l.approvalStatus === 'pending').length,
-      suspendedCount: libraries.filter((l) => l.approvalStatus === 'suspended').length,
-    });
-  }
-
-  async function handleAdminLibraryAction(req, res, accountId, action) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const account = await db.getAccountById(accountId);
-    if (!account) return fail(res, 404, 'Library not found.');
-    const body = await readBody(req);
-
-    if (action === 'suspend' || action === 'reactivate') {
-      const status = action === 'suspend' ? 'suspended' : 'approved';
-      const updated = await db.updateAccountApproval(accountId, status);
-      await audit(`admin.library.${action}`, 'admin', accountId, { libraryName: account.libraryName });
-      return sendJson(res, 200, { ok: true, approvalStatus: approvalStatusOf(updated) });
-    }
-    if (action === 'plan') {
-      const settings = await getPlatformSettings();
-      const planId = typeof body.planId === 'string' ? body.planId : null;
-      const plan = planId ? settings.plans.find((pl) => pl.id === planId) : null;
-      if (planId && !plan) return fail(res, 404, 'Plan not found. Create the plan first.');
-      const subscriptionStatus = ['trial', 'active', 'past_due', 'suspended', 'cancelled', 'none']
-        .includes(body.subscriptionStatus) ? body.subscriptionStatus : 'active';
-      const monthlyFee = body.monthlyFee !== undefined && Number.isFinite(Number(body.monthlyFee))
-        ? Math.max(0, Number(body.monthlyFee))
-        : (plan ? plan.monthlyFee : undefined);
-      const updated = await db.updateAccountPlan(accountId, { planId, subscriptionStatus, monthlyFee });
-      await audit('admin.library.plan', 'admin', accountId,
-        { planId, subscriptionStatus, monthlyFee: monthlyFee ?? null });
-      return sendJson(res, 200, {
-        ok: true, planId: updated.planId || null,
-        subscriptionStatus: updated.subscriptionStatus || 'active',
-        monthlyFee: Number(updated.monthlyFee) || 0,
-      });
-    }
-    if (action === 'approve' || action === 'reject') {
-      // Reject keeps the account record (status 'rejected') instead of
-      // deleting it: login is blocked, sessions are killed by the adapter,
-      // the library leaves the Student Portal list, and the admin can still
-      // Approve later or Remove permanently.
-      const status = action === 'approve' ? 'approved' : 'rejected';
-      const updated = await db.updateAccountApproval(accountId, status);
-      await audit(`admin.library.${action}`, 'admin', accountId, { libraryName: account.libraryName });
-      return sendJson(res, 200, { ok: true, approvalStatus: approvalStatusOf(updated) });
-    }
-    if (action === 'monthly-fee') {
-      const amount = Number(body.amount);
-      if (!Number.isFinite(amount) || amount < 0 || amount > 10000000) {
-        return fail(res, 400, 'Enter a valid monthly fee amount (0 or more).');
-      }
-      const updated = await db.updateMonthlyFee(accountId, Math.round(amount * 100) / 100);
-      await audit('admin.library.monthly-fee', 'admin', accountId, { amount: updated.monthlyFee });
-      const fee = await ownerFeeStatus(updated, currentMonth());
-      return sendJson(res, 200, { ok: true, ...fee });
-    }
-    if (action === 'fee-paid') {
-      const month = validMonth(body.month) || currentMonth();
-      const paid = body.paid !== false;
-      const amount = Number.isFinite(Number(body.amount)) && body.amount !== undefined
-        ? Number(body.amount) : (Number(account.monthlyFee) || 0);
-      await db.setFeePayment(accountId, month, amount, paid);
-      await audit('admin.library.fee-paid', 'admin', accountId, { month, amount, paid });
-      const fee = await ownerFeeStatus(account, month);
-      return sendJson(res, 200, { ok: true, ...fee });
-    }
-    if (action === 'notify') {
-      const month = validMonth(body.month) || currentMonth();
-      const fee = await ownerFeeStatus(account, month);
-      const amount = fee.monthlyFee;
-      const custom = typeof body.message === 'string' ? body.message.trim().slice(0, 1000) : '';
-      const message = custom || (amount > 0
-        ? `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ki monthly fee ₹${amount} (${month}) due hai. Kripya jald jama kar dein. — Admin, HML Library`
-        : `Namaste ${account.ownerName}, aapki library "${account.libraryName}" ke baare mein admin ka message hai. — Admin, HML Library`);
-      const notification = await db.createNotification({
-        id: newId(), accountId, message, month, amount: amount || null,
-        type: 'fee-reminder', title: 'Monthly fee reminder',
-        createdAt: new Date().toISOString(),
-      });
-      await audit('admin.library.notify', 'admin', accountId, { month, amount });
-      return sendJson(res, 201, {
-        ok: true,
-        notification: {
-          id: notification.id, message: notification.message, month: notification.month,
-          amount: notification.amount, createdAt: notification.createdAt,
-        },
-        ...fee,
-      });
-    }
-    return fail(res, 404, 'Not found.');
-  }
-
-  async function handleSignup(req, res) {
-    const body = await readBody(req);
-    const libraryName = typeof body.libraryName === 'string' ? body.libraryName.trim().slice(0, 120) : '';
-    const ownerName = typeof body.ownerName === 'string' ? body.ownerName.trim().slice(0, 120) : '';
-    const mobile = normaliseIdentifier(body.mobile || '');
-    const emailRaw = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    const confirm = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
-
-    if (rateLimited(req, mobile || emailRaw)) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    if (!libraryName) return fail(res, 400, 'Library Name is required.');
-    if (!ownerName) return fail(res, 400, 'Owner Name is required.');
-    if (!/^\d{10,15}$/.test(mobile)) return fail(res, 400, 'Enter a valid Mobile Number.');
-    if (emailRaw && !isValidIdentifier(emailRaw)) return fail(res, 400, 'Enter a valid Email, or leave it blank.');
-    if (password.length < 6) return fail(res, 400, 'Password must be at least 6 characters.');
-    if (confirm && confirm !== password) return fail(res, 400, 'Passwords do not match.');
-
-    const account = {
-      id: newId(), libraryName, ownerName, mobile,
-      email: emailRaw || null,
-      passwordHash: await hashPassword(password),
-      // Single-library app: account is usable immediately, no approval.
-      approvalStatus: 'approved',
-      monthlyFee: 0,
-      createdAt: new Date().toISOString(),
+      joinedAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
     };
-    let created;
-    try {
-      created = await db.createAccount(account);
-    } catch (err) {
-      if (err.code === 'DUPLICATE') return fail(res, 409, err.message);
-      throw err;
-    }
-    await db.saveWorkspace(created.id, defaultWorkspace(created));
-    await audit('owner.signup', 'owner', created.id, { libraryName });
-    await loginEvent('owner', mobile, true, 'signup', created.id);
-    // Auto sign-in: dashboard khul jayega, koi approval wait nahi.
-    const cookie = await startOwnerSession(req, res, created, true);
-    return sendJson(res, 201, {
-      ok: true,
-      pending: false,
-      approvalStatus: 'approved',
-      message: 'Account ban gaya — dashboard khul raha hai.',
-      account: publicAccount(created),
-    }, { 'Set-Cookie': cookie });
+    await db.put('members', member.id, member);
+    return { member, token };
   }
 
-  async function handleSignin(req, res) {
-    const body = await readBody(req);
-    const identifier = normaliseIdentifier(body.identifier || '');
-    const password = typeof body.password === 'string' ? body.password : '';
-    if (rateLimited(req, identifier)) return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    if (!isValidIdentifier(identifier) || !password) return fail(res, 400, 'Enter your Mobile Number or Email and Password.');
+  /* ---------------- routes ---------------- */
 
-    const account = identifier.includes('@')
-      ? await db.getAccountByEmail(identifier)
-      : await db.getAccountByMobile(identifier);
-    // Same message either way so accounts cannot be enumerated.
-    if (!account || !(await verifyPassword(password, account.passwordHash))) {
-      await loginEvent('owner', identifier, false, 'bad-credentials', account ? account.id : null);
-      return fail(res, 401, 'Mobile/Email or Password is incorrect.');
-    }
-    await loginEvent('owner', identifier, true, '', account.id);
-    const cookie = await startOwnerSession(req, res, account, Boolean(body.keepSignedIn));
-    return sendJson(res, 200, { account: publicAccount(account) }, { 'Set-Cookie': cookie });
-  }
+  async function handleApi(req, res, url) {
+    const method = req.method;
+    const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
+    const route = parts.slice(1).join('/');
 
-  async function handleStudentSignin(req, res) {
-    const body = await readBody(req);
-    const libraryId = typeof body.libraryId === 'string' ? body.libraryId.trim() : '';
-    const studentId = typeof body.studentId === 'string' ? body.studentId.trim().toUpperCase() : '';
-    const mobile = normaliseIdentifier(body.mobile || '');
-    if (rateLimited(req, `student|${libraryId}|${studentId}`)) {
-      return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
+    if (route === 'languages' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, languages: LANGUAGES });
     }
-    if (!libraryId || !studentId || !mobile) {
-      return fail(res, 400, 'Select your Library and enter your Student ID and Registered Mobile Number.');
-    }
-    const account = await db.getAccountById(libraryId);
-    const workspace = account && isApproved(account) ? await loadWorkspace(account) : null;
-    const student = workspace
-      ? (workspace.data.students || []).find(
-          (s) => String(s.studentId).toUpperCase() === studentId
-            && normaliseIdentifier(s.phone || '') === mobile
-            && (s.membershipStatus || 'active') === 'active')
-      : null;
-    if (!account || !isApproved(account) || !student) {
-      await loginEvent('student', mobile, false, 'bad-credentials', account ? account.id : null);
-      return fail(res, 401, 'Library, Student ID or Mobile Number does not match our records.');
-    }
-    await loginEvent('student', mobile, true, '', account.id);
-    const token = newSessionToken();
-    const days = 7;
-    await db.createStudentSession({
-      tokenHash: hashToken(token), accountId: account.id, studentId: student.studentId,
-      expiresAt: new Date(Date.now() + days * 24 * 3600 * 1000).toISOString(),
-    });
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(req, STUDENT_COOKIE, token, days * 24 * 3600) });
-  }
 
-  async function handleStudentMe(req, res) {
-    const ctx = await requireStudent(req, res);
-    if (!ctx) return;
-    const { account, workspace, student } = ctx;
-    const data = workspace.data;
-    const settings = data.settings || {};
-    const attendance = (data.attendance || [])
-      .filter((a) => a.studentId === student.studentId)
-      .sort((a, b) => b.date.localeCompare(a.date));
-    const payments = (data.payments || [])
-      .filter((pay) => pay.studentId === student.studentId)
-      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
-    const reminder = computeFeeReminders(data)
-      .find((r) => r.studentId === student.studentId) || null;
-    const dueAmount = Math.max(0, (student.fee || 0) + (student.pendingDue || 0) - (student.paidAmount || 0));
-    const broadcasts = (data.broadcasts || []).filter((b) => {
-      if (b.status && b.status !== 'sent') return false;
-      if (Array.isArray(b.recipientIds) && b.recipientIds.length) {
-        return b.recipientIds.includes(student.studentId);
+    /* ----- auth ----- */
+    if (route === 'auth/signup' && method === 'POST') {
+      if (rateLimited(req)) return fail(res, 429, 'Too many attempts. Please wait a few minutes.');
+      const body = await readBody(req);
+      const name = cleanText(body.name, 60);
+      const identifier = normaliseIdentifier(body.identifier);
+      const password = String(body.password || '');
+      if (!name) return fail(res, 400, 'Please enter your name.');
+      if (!isValidIdentifier(identifier)) {
+        return fail(res, 400, 'Enter a valid mobile number or email.');
       }
-      if (b.audience === 'custom' || b.audience === 'boy' || b.audience === 'girl'
-        || String(b.audience || '').startsWith('shift:')) return false;
-      if (b.audience === 'due') return dueAmount > 0;
-      if (b.audience === 'paid') return dueAmount <= 0;
-      if (b.audience === 'inactive') return false;
-      return true; // all / active
-    }).map((b) => ({
-      id: b.id, title: b.title || '', message: b.message, type: b.type || 'announcement',
-      createdAt: b.createdAt || b.date || null,
-    }));
-    const notifications = (data.notifications || [])
-      .filter((n) => !n.studentId || n.studentId === student.studentId)
-      .map((n) => ({
-        id: n.id, type: n.type, title: n.title, message: n.message,
-        createdAt: n.createdAt, readAt: n.readAt,
-      }));
-    const conversations = (data.conversations || [])
-      .filter((c) => c.studentId === student.studentId);
-    const locker = (data.lockers || []).find(
-      (l) => l.status === 'assigned' && l.studentId === student.studentId) || null;
-    const focusSessions = (data.focusSessions || [])
-      .filter((f) => f.studentId === student.studentId)
-      .sort((a, b) => String(b.endedAt || b.date).localeCompare(String(a.endedAt || a.date)));
-    // Only this student's own data leaves the server.
-    return sendJson(res, 200, {
-      libraryName: settings.libraryName || account.libraryName,
-      currency: settings.currency || '₹',
-      branding: {
-        libraryName: settings.libraryName || account.libraryName,
-        logoUrl: settings.logoUrl || '', coverUrl: settings.coverUrl || '',
-        address: settings.address || '', contact: settings.contact || '',
-        contactPhone: settings.contactPhone || '',
-        primaryColor: settings.primaryColor || '', secondaryColor: settings.secondaryColor || '',
-        rules: settings.rules || '', timings: settings.timings || '',
-        seatColors: settings.seatColors || null,
-      },
-      student: {
-        studentId: student.studentId, name: student.name,
-        gender: ['boy', 'girl'].includes(student.gender) ? student.gender : 'unknown',
-        phone: student.phone || '', email: student.email || '',
-        dob: student.dob || '', address: student.address || '',
-        seat: student.seat, seatId: student.seatId || null,
-        shift: student.shift, shiftId: student.shiftId || null,
-        fee: student.fee, paidAmount: student.paidAmount,
-        securityDeposit: student.securityDeposit || 0,
-        dueAmount,
-        lateFee: reminder ? reminder.lateFee : 0,
-        totalDue: reminder ? reminder.totalDue : dueAmount,
-        dueDate: student.dueDate, joinedDate: student.joinedDate,
-        admissionDate: student.admissionDate || student.joinedDate,
-        membershipStatus: student.membershipStatus || 'active',
-        branch: student.branch || '',
-      },
-      locker: locker ? { label: locker.label, branch: locker.branch || '' } : null,
-      focusSessions,
-      paymentStatus: {
-        status: dueAmount <= 0 ? 'paid' : (reminder ? reminder.status : 'due'),
-        dueAmount,
-        lateFee: reminder ? reminder.lateFee : 0,
-        totalDue: reminder ? reminder.totalDue : dueAmount,
-        dueDate: student.dueDate || '',
-        overdue: reminder ? reminder.overdue : false,
-        daysOverdue: reminder ? reminder.daysOverdue : 0,
-      },
-      attendance,
-      attendanceSummary: {
-        present: attendance.filter((a) => a.status === 'present').length,
-        absent: attendance.filter((a) => a.status === 'absent').length,
-      },
-      payments,
-      broadcasts,
-      notifications,
-      conversations,
-    });
-  }
-
-  async function handleStudentMessages(req, res) {
-    const ctx = await requireStudent(req, res);
-    if (!ctx) return;
-    const { account, workspace, student } = ctx;
-    if (req.method === 'GET') {
-      const conversations = (workspace.data.conversations || [])
-        .filter((c) => c.studentId === student.studentId)
-        .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-      return sendJson(res, 200, { conversations });
-    }
-    const body = await readBody(req);
-    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000)
-      : (typeof body.body === 'string' ? body.body.trim().slice(0, 4000) : '');
-    if (!message) return fail(res, 400, 'Write a message first.');
-    const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-    const now = new Date().toISOString();
-    let conversation = body.conversationId
-      ? data.conversations.find((c) => c.id === body.conversationId && c.studentId === student.studentId)
-      : null;
-    if (body.conversationId && !conversation) return fail(res, 404, 'Conversation not found.');
-    if (!conversation) {
-      conversation = {
-        id: newId(), studentId: student.studentId, studentName: student.name,
-        subject: typeof body.subject === 'string' && body.subject.trim()
-          ? body.subject.trim().slice(0, 200) : 'Message to library',
-        category: typeof body.category === 'string' && body.category.trim()
-          ? body.category.trim().slice(0, 60) : 'query',
-        status: 'open', createdAt: now, updatedAt: now, messages: [],
+      if (password.length < 6) return fail(res, 400, 'Password must be at least 6 characters.');
+      const users = await db.list('users');
+      if (users.some((u) => u.identifier === identifier)) {
+        return fail(res, 409, 'An account with this mobile/email already exists. Please sign in.');
+      }
+      const user = {
+        id: newId(),
+        name,
+        identifier,
+        mobile: identifier.includes('@') ? cleanText(body.mobile, 20) : identifier,
+        country: cleanText(body.country, 60),
+        language: LANG_CODES.has(body.language) ? body.language : 'hi',
+        color: AVATAR_COLORS.includes(body.color) ? body.color : AVATAR_COLORS[0],
+        plan: 'free',
+        historyConsent: true,
+        passwordHash: await hashPassword(password),
+        createdAt: new Date().toISOString(),
       };
-      data.conversations.push(conversation);
+      await db.put('users', user.id, user);
+      await startSession(res, user.id);
+      return sendJson(res, 201, { ok: true, user: publicUser(user) });
     }
-    conversation.messages.push({ id: newId(), sender: 'student', body: message, createdAt: now, readAt: null });
-    conversation.status = conversation.status === 'resolved' || conversation.status === 'closed'
-      ? 'open' : conversation.status;
-    conversation.updatedAt = now;
-    const saved = await db.saveWorkspace(account.id, data);
-    const savedConversation = saved.data.conversations.find((c) => c.id === conversation.id);
-    return sendJson(res, 201, { ok: true, conversation: savedConversation });
-  }
 
-  async function handleStudentFocusSession(req, res) {
-    const ctx = await requireStudent(req, res);
-    if (!ctx) return;
-    const { account, workspace, student } = ctx;
-    const body = await readBody(req);
-    const minutes = Math.round(Number(body.minutes) * 10) / 10;
-    const plannedMinutes = Math.round(Number(body.plannedMinutes));
-    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 600
-      || !Number.isFinite(plannedMinutes) || plannedMinutes < 1 || plannedMinutes > 600) {
-      return fail(res, 400, 'Focus session minutes sahi dalo (1–600).');
-    }
-    const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-    const now = new Date().toISOString();
-    const session = {
-      id: newId(), studentId: student.studentId, plannedMinutes, minutes,
-      date: now.slice(0, 10), startedAt: typeof body.startedAt === 'string' ? body.startedAt.slice(0, 40) : '',
-      endedAt: now, completed: Boolean(body.completed),
-    };
-    data.focusSessions.push(session);
-    const saved = await db.saveWorkspace(account.id, data);
-    return sendJson(res, 201, {
-      ok: true,
-      session: saved.data.focusSessions.find((f) => f.id === session.id),
-      focusSessions: saved.data.focusSessions.filter((f) => f.studentId === student.studentId),
-    });
-  }
-
-  /* ---------------- Admin: overview / settings / plans / MFA ---------------- */
-  async function handleAdminOverview(req, res) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const accounts = await db.listAccountsForAdmin();
-    const month = currentMonth();
-    const feePayments = db.listFeePayments ? await db.listFeePayments() : [];
-    const byStatus = { pending: 0, approved: 0, rejected: 0, suspended: 0 };
-    let totalStudents = 0; let totalSeats = 0; let activeStudents = 0;
-    const planDistribution = {};
-    // Simple WhatsApp reminder-list totals across libraries for the admin
-    // (no student phones/names exposed, nothing is sent by the server).
-    const whatsappQueueTotals = { scheduled: 0, skipped: 0, cancelled: 0 };
-    let whatsappLibrariesEnabled = 0; let whatsappPendingDue = 0;
-    for (const a of accounts) {
-      byStatus[approvalStatusOf(a)] = (byStatus[approvalStatusOf(a)] || 0) + 1;
-      totalStudents += a.studentCount || 0;
-      totalSeats += a.seatCount || 0;
-      activeStudents += a.activeStudentCount || 0;
-      const planKey = a.planId || 'none';
-      planDistribution[planKey] = (planDistribution[planKey] || 0) + 1;
-      {
-        const ws = await db.getWorkspace(a.id);
-        const data = ws && ws.data ? ws.data : {};
-        const wa = data.whatsapp || {};
-        if (wa.schedule && wa.schedule.enabled) whatsappLibrariesEnabled += 1;
-        const queue = Array.isArray(wa.queue) ? wa.queue : [];
-        const stats = whatsappQueueStats(queue);
-        for (const key of Object.keys(whatsappQueueTotals)) whatsappQueueTotals[key] += stats[key] || 0;
-        whatsappPendingDue += queue.filter((q) => q.status === 'scheduled'
-          && Date.parse(q.scheduledFor) <= Date.now()).length;
-        if (!a.seatCount) {
-          totalSeats += (data.seatLayout && Array.isArray(data.seatLayout.seats))
-            ? data.seatLayout.seats.length
-            : (Number(data.settings && data.settings.totalSeats) || 0);
-        }
-        if (a.activeStudentCount === undefined) {
-          const students = Array.isArray(data.students) ? data.students : [];
-          activeStudents += students.filter(
-            (st) => (st.membershipStatus || 'active') === 'active').length;
-        }
+    if (route === 'auth/login' && method === 'POST') {
+      if (rateLimited(req)) return fail(res, 429, 'Too many attempts. Please wait a few minutes.');
+      const body = await readBody(req);
+      const identifier = normaliseIdentifier(body.identifier);
+      const password = String(body.password || '');
+      const users = await db.list('users');
+      const user = users.find((u) => u.identifier === identifier);
+      if (!user || !(await verifyPassword(password, user.passwordHash))) {
+        return fail(res, 401, 'Mobile/email or password is wrong.');
       }
+      await startSession(res, user.id);
+      return sendJson(res, 200, { ok: true, user: publicUser(user) });
     }
-    const revenueTotal = Math.round(feePayments.reduce((t, f) => t + (Number(f.amount) || 0), 0) * 100) / 100;
-    const revenueThisMonth = Math.round(feePayments
-      .filter((f) => f.month === month)
-      .reduce((t, f) => t + (Number(f.amount) || 0), 0) * 100) / 100;
-    const paidThisMonthIds = new Set(feePayments.filter((f) => f.month === month).map((f) => f.accountId));
-    const approved = accounts.filter((a) => approvalStatusOf(a) === 'approved');
-    const expectedThisMonth = Math.round(approved
-      .reduce((t, a) => t + (Number(a.monthlyFee) || 0), 0) * 100) / 100;
-    const dueThisMonth = Math.round(approved
-      .filter((a) => !paidThisMonthIds.has(a.id))
-      .reduce((t, a) => t + (Number(a.monthlyFee) || 0), 0) * 100) / 100;
-    const monthlyRevenue = {};
-    for (const f of feePayments) {
-      monthlyRevenue[f.month] = Math.round(((monthlyRevenue[f.month] || 0) + (Number(f.amount) || 0)) * 100) / 100;
-    }
-    const settings = await getPlatformSettings();
-    const adminRecord = await db.getAdmin();
-    return sendJson(res, 200, {
-      month,
-      libraries: {
-        total: accounts.length, ...byStatus,
-        approved: byStatus.approved || 0,
-      },
-      students: { total: totalStudents, active: activeStudents },
-      seats: { total: totalSeats },
-      revenue: {
-        total: revenueTotal, thisMonth: revenueThisMonth,
-        expectedThisMonth, dueThisMonth,
-        paidLibrariesThisMonth: paidThisMonthIds.size,
-        monthly: Object.entries(monthlyRevenue).sort().map(([m, amount]) => ({ month: m, amount })),
-      },
-      plans: settings.plans,
-      planDistribution,
-      mfaEnabled: Boolean(adminRecord && adminRecord.mfaEnabled),
-      integrations: integrationStatus(),
-      whatsapp: {
-        librariesWithReminderListEnabled: whatsappLibrariesEnabled,
-        queue: whatsappQueueTotals,
-        pendingDue: whatsappPendingDue,
-      },
-    });
-  }
 
-  async function handleAdminSettings(req, res) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    if (req.method === 'GET') {
-      return sendJson(res, 200, { settings: await getPlatformSettings(), integrations: integrationStatus() });
-    }
-    const body = await readBody(req);
-    const existing = await getPlatformSettings();
-    const settings = sanitisePlatformSettings(body.settings || body, existing);
-    await db.setPlatformSettings(settings);
-    await audit('admin.settings.update', 'admin', null, { plans: settings.plans.length });
-    return sendJson(res, 200, { ok: true, settings });
-  }
-
-  async function handleAdminCreatePlan(req, res) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const body = await readBody(req);
-    const plan = sanitisePlan(body.plan || body);
-    if (!plan) return fail(res, 400, 'Plan name is required.');
-    const settings = await getPlatformSettings();
-    const idx = settings.plans.findIndex((pl) => pl.id === plan.id);
-    if (idx >= 0) settings.plans[idx] = plan; else settings.plans.push(plan);
-    await db.setPlatformSettings(settings);
-    await audit('admin.plan.upsert', 'admin', null, { planId: plan.id, monthlyFee: plan.monthlyFee });
-    return sendJson(res, idx >= 0 ? 200 : 201, { ok: true, plan, plans: settings.plans });
-  }
-
-  async function handleAdminAnnouncement(req, res) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const body = await readBody(req);
-    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
-    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : 'Announcement';
-    if (!message) return fail(res, 400, 'Announcement message is required.');
-    const accounts = await db.listAccountsForAdmin();
-    const recipients = accounts.filter((a) => approvalStatusOf(a) === 'approved');
-    for (const a of recipients) {
-      await db.createNotification({
-        id: newId(), accountId: a.id, message, title,
-        type: 'announcement', month: null, amount: null,
-        createdAt: new Date().toISOString(),
-      });
-    }
-    await audit('admin.announcement', 'admin', null, { recipients: recipients.length, title });
-    return sendJson(res, 201, { ok: true, recipients: recipients.length });
-  }
-
-  async function handleAdminAudit(req, res, url) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-    const [auditLog, loginEvents] = await Promise.all([
-      db.listAudit ? db.listAudit(limit) : [],
-      db.listLoginEvents ? db.listLoginEvents(limit) : [],
-    ]);
-    return sendJson(res, 200, { audit: auditLog, loginEvents });
-  }
-
-  async function handleAdminComplaints(req, res, url) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const category = String(url.searchParams.get('category') || '').trim().toLowerCase();
-    const status = String(url.searchParams.get('status') || '').trim().toLowerCase();
-    const accounts = await db.listAccountsForAdmin();
-    const complaints = [];
-    for (const a of accounts) {
-      const ws = await db.getWorkspace(a.id);
-      const conversations = ws && ws.data && Array.isArray(ws.data.conversations)
-        ? ws.data.conversations : [];
-      for (const c of conversations) {
-        if (category && String(c.category || '').toLowerCase() !== category) continue;
-        if (status && String(c.status || '').toLowerCase() !== status) continue;
-        complaints.push({
-          ...c,
-          accountId: a.id, libraryName: a.libraryName, ownerName: a.ownerName,
-        });
-      }
-    }
-    complaints.sort((x, y) => String(y.updatedAt).localeCompare(String(x.updatedAt)));
-    return sendJson(res, 200, { complaints, total: complaints.length });
-  }
-
-  async function handleAdminMfa(req, res, action) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const record = await db.getAdmin();
-    if (!record) return fail(res, 409, 'Admin is not set up yet.');
-    const body = await readBody(req);
-    if (action === 'setup') {
-      if (record.mfaEnabled) return fail(res, 409, 'MFA is already enabled. Disable it first to set up a new authenticator.');
-      const secret = generateTotpSecret();
-      await db.updateAdminMfa({ mfaSecret: secret, mfaEnabled: false, recoveryCodeHashes: [] });
-      await audit('admin.mfa.setup-started', 'admin', null, {});
-      // Secret is returned once, only to the signed-in admin, for enrolment.
-      return sendJson(res, 200, {
-        ok: true, secret,
-        otpauthUri: otpauthUri({ secret, account: 'admin' }),
-        issuer: 'HML Library',
-      });
-    }
-    if (action === 'verify') {
-      if (!record.mfaSecret) return fail(res, 409, 'Start MFA setup first.');
-      const code = typeof body.totp === 'string' ? body.totp
-        : (typeof body.code === 'string' ? body.code : '');
-      if (!verifyTotp(record.mfaSecret, code)) {
-        return fail(res, 401, 'The authenticator code is incorrect. Check the time on your phone and try again.');
-      }
-      const recoveryCodes = generateRecoveryCodes(8);
-      await db.updateAdminMfa({
-        mfaEnabled: true,
-        recoveryCodeHashes: recoveryCodes.map(hashRecoveryCode),
-      });
-      await audit('admin.mfa.enabled', 'admin', null, {});
-      return sendJson(res, 200, { ok: true, mfaEnabled: true, recoveryCodes });
-    }
-    if (action === 'disable') {
-      const password = typeof body.password === 'string' ? body.password : '';
-      const code = typeof body.totp === 'string' ? body.totp
-        : (typeof body.code === 'string' ? body.code : '');
-      const passwordOk = password && await verifyPassword(password, record.passwordHash);
-      const codeOk = code && record.mfaSecret && verifyTotp(record.mfaSecret, code);
-      if (!passwordOk && !codeOk) {
-        return fail(res, 401, 'Enter your admin password or a valid authenticator code to disable MFA.');
-      }
-      await db.updateAdminMfa({ mfaSecret: null, mfaEnabled: false, recoveryCodeHashes: [] });
-      await audit('admin.mfa.disabled', 'admin', null, {});
-      return sendJson(res, 200, { ok: true, mfaEnabled: false });
-    }
-    return fail(res, 404, 'Not found.');
-  }
-
-  /* ---------------- Owner: conversations + notifications centre ---------------- */
-  async function handleOwnerConversations(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const workspace = await loadWorkspace(account);
-    const conversations = [...(workspace.data.conversations || [])]
-      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-    return sendJson(res, 200, {
-      conversations,
-      openCount: conversations.filter((c) => c.status === 'open' || c.status === 'pending').length,
-    });
-  }
-
-  async function handleOwnerConversationAction(req, res, conversationId, action) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const body = await readBody(req);
-    const workspace = await loadWorkspace(account);
-    const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-    const conversation = data.conversations.find((c) => c.id === conversationId);
-    if (!conversation) return fail(res, 404, 'Conversation not found.');
-    const now = new Date().toISOString();
-    if (action === 'reply') {
-      const message = typeof body.message === 'string' ? body.message.trim().slice(0, 4000)
-        : (typeof body.body === 'string' ? body.body.trim().slice(0, 4000) : '');
-      if (!message) return fail(res, 400, 'Write a reply first.');
-      conversation.messages.push({ id: newId(), sender: 'owner', body: message, createdAt: now, readAt: null });
-      conversation.status = 'pending';
-    } else if (action === 'resolve') {
-      conversation.status = 'resolved';
-    } else if (action === 'status') {
-      if (!['open', 'pending', 'resolved', 'closed'].includes(body.status)) {
-        return fail(res, 400, 'Status must be open, pending, resolved or closed.');
-      }
-      conversation.status = body.status;
-    }
-    conversation.updatedAt = now;
-    const saved = await db.saveWorkspace(account.id, data);
-    return sendJson(res, 200, {
-      ok: true,
-      conversation: saved.data.conversations.find((c) => c.id === conversationId),
-    });
-  }
-
-  async function handleOwnerNotifications(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    if (req.method === 'POST') { // mark read
-      await db.markNotificationsRead(account.id);
-      const workspace = await loadWorkspace(account);
-      const data = sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-      let changed = false;
-      for (const n of data.notifications) {
-        if (!n.readAt) { n.readAt = new Date().toISOString(); changed = true; }
-      }
-      if (changed) await db.saveWorkspace(account.id, data);
+    if (route === 'auth/logout' && method === 'POST') {
+      const token = parseCookies(req).vb_session;
+      if (token) await db.del('sessions', hashToken(token));
+      res.setHeader('Set-Cookie', sessionCookie('', 0));
       return sendJson(res, 200, { ok: true });
     }
-    const workspace = await loadWorkspace(account);
-    const fee = await ownerFeeStatus(account, currentMonth());
-    const adminNotices = await db.listNotifications(account.id);
-    const notifications = adminNotices.map((n) => ({
-      id: n.id, source: 'admin', type: n.type || 'admin', title: n.title || 'Admin notice',
-      message: n.message, month: n.month, amount: n.amount,
-      createdAt: n.createdAt, readAt: n.readAt,
-    }));
-    for (const n of workspace.data.notifications || []) {
-      notifications.push({
-        id: n.id, source: 'workspace', type: n.type, title: n.title,
-        message: n.message, studentId: n.studentId,
-        createdAt: n.createdAt, readAt: n.readAt,
-      });
-    }
-    // Derived, computed live from real data (not stored).
-    const reminders = computeFeeReminders(workspace.data);
-    if (reminders.length) {
-      const totalDue = Math.round(reminders.reduce((t, r) => t + r.totalDue, 0) * 100) / 100;
-      notifications.push({
-        id: 'derived-fee-due', source: 'derived', type: 'fee-due',
-        title: 'Student fees due',
-        message: `${reminders.length} student(s) have fees due totalling ${totalDue}.`,
-        createdAt: new Date().toISOString(), readAt: null,
-      });
-    }
-    if (fee.feeDue) {
-      notifications.push({
-        id: 'derived-subscription-due', source: 'derived', type: 'subscription-due',
-        title: 'Monthly platform fee due',
-        message: `Your monthly fee of ${fee.monthlyFee} for ${fee.month} is due.`,
-        month: fee.month, amount: fee.monthlyFee,
-        createdAt: new Date().toISOString(), readAt: null,
-      });
-    }
-    notifications.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    return sendJson(res, 200, {
-      notifications,
-      unreadCount: notifications.filter((n) => !n.readAt).length,
-      ...fee, currentMonth: fee.month,
-    });
-  }
 
-  /* ---------------- Integrations (real calls only when configured) ---------------- */
-  async function requireOwnerOrAdmin(req, res) {
-    const adminToken = parseCookies(req)[ADMIN_COOKIE];
-    if (adminToken) {
-      const session = await db.getAdminSession(hashToken(adminToken));
-      if (session && new Date(session.expiresAt).getTime() >= Date.now()) return { admin: true };
+    if (route === 'auth/me' && method === 'GET') {
+      const user = await currentUser(req);
+      return sendJson(res, 200, { ok: true, user: publicUser(user) });
     }
-    const account = await requireOwner(req, res);
-    return account ? { account } : null;
-  }
 
-  /* ---- Simple WhatsApp fee reminders: date/time list only ----
-     The server only prepares the "aaj reminder bhejna hai" list from real
-     fee data. The owner taps the green WhatsApp button, WhatsApp opens
-     with the message ready, and the owner taps Send. */
-  function whatsappRemindersPayload(data) {
-    const queue = [...data.whatsapp.queue]
-      .sort((a, b) => a.scheduledFor.localeCompare(b.scheduledFor));
-    const now = Date.now();
-    return {
-      ok: true,
-      schedule: data.whatsapp.schedule,
-      queue,
-      next: queue.filter((q) => q.status === 'scheduled').slice(0, 50),
-      today: queue.filter((q) => q.status === 'scheduled'
-        && Date.parse(q.scheduledFor) <= now).slice(0, 50),
-      stats: whatsappQueueStats(queue),
-    };
-  }
-  // Regenerate the list from current fee data; persist only on change.
-  async function refreshWhatsappQueue(account, data, now = new Date()) {
-    const before = JSON.stringify(data.whatsapp.queue);
-    data.whatsapp.queue = buildWhatsappQueue(data, now);
-    if (JSON.stringify(data.whatsapp.queue) !== before) {
-      await db.saveWorkspace(account.id, data);
+    if (route === 'profile' && method === 'PUT') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      const body = await readBody(req);
+      if (body.name !== undefined) user.name = cleanText(body.name, 60) || user.name;
+      if (body.country !== undefined) user.country = cleanText(body.country, 60);
+      if (body.mobile !== undefined) user.mobile = cleanText(body.mobile, 20);
+      if (LANG_CODES.has(body.language)) user.language = body.language;
+      if (AVATAR_COLORS.includes(body.color)) user.color = body.color;
+      if (typeof body.historyConsent === 'boolean') user.historyConsent = body.historyConsent;
+      await db.put('users', user.id, user);
+      return sendJson(res, 200, { ok: true, user: publicUser(user) });
     }
-    return data;
-  }
-  async function loadOwnerData(account) {
-    const workspace = await loadWorkspace(account);
-    return sanitiseWorkspace(workspace.data, account, { validateConflicts: false });
-  }
-  async function handleWhatsappRemindersGet(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const data = await loadOwnerData(account);
-    await refreshWhatsappQueue(account, data);
-    return sendJson(res, 200, whatsappRemindersPayload(data));
-  }
-  async function handleWhatsappSchedule(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const body = await readBody(req);
-    const incoming = (body && typeof body.schedule === 'object' && body.schedule)
-      ? body.schedule : (body || {});
-    const data = await loadOwnerData(account);
-    const merged = { ...data.whatsapp.schedule, ...incoming };
-    if (typeof merged.sendTime === 'string') {
-      const m = /^(\d{1,2}):(\d{2})$/.exec(merged.sendTime.trim());
-      if (m) merged.sendTime = `${m[1].padStart(2, '0')}:${m[2]}`;
-    }
-    data.whatsapp.schedule = sanitiseWhatsappSchedule(merged);
-    data.whatsapp.queue = buildWhatsappQueue(data, new Date());
-    await db.saveWorkspace(account.id, data);
-    await audit('owner.whatsapp.schedule', 'owner', account.id,
-      { enabled: data.whatsapp.schedule.enabled, sendTime: data.whatsapp.schedule.sendTime });
-    return sendJson(res, 200, whatsappRemindersPayload(data));
-  }
-  async function handleWhatsappQueueRefresh(req, res) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const data = await loadOwnerData(account);
-    data.whatsapp.queue = buildWhatsappQueue(data, new Date());
-    await db.saveWorkspace(account.id, data);
-    return sendJson(res, 200, whatsappRemindersPayload(data));
-  }
-  // Owner taps "Is baar nahi" on one list item. Tenant-isolated: only this
-  // library's own list is searched.
-  async function handleWhatsappQueueCancel(req, res, itemId) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const data = await loadOwnerData(account);
-    const item = data.whatsapp.queue.find((q) => q.id === itemId);
-    if (!item) return fail(res, 404, 'Reminder not found.');
-    if (item.status === 'cancelled') {
-      return sendJson(res, 200, { ...whatsappRemindersPayload(data), item });
-    }
-    item.status = 'cancelled';
-    item.reason = 'owner_cancelled';
-    item.updatedAt = new Date().toISOString();
-    await db.saveWorkspace(account.id, data);
-    return sendJson(res, 200, { ...whatsappRemindersPayload(data), item });
-  }
 
-  async function handleRazorpayOrder(req, res, studentCtx = null) {
-    let account;
-    if (studentCtx) account = studentCtx.account;
-    else { account = await requireOwner(req, res); if (!account) return; }
-    const status = integrationStatus().razorpay;
-    if (!status.configured) return integrationNotConfigured(res, 'Razorpay', status);
-    const body = await readBody(req);
-    const amount = Number(body.amount);
-    if (!Number.isFinite(amount) || amount <= 0 || amount > 10000000) {
-      return fail(res, 400, 'Enter a valid amount.');
-    }
-    const receipt = typeof body.receipt === 'string' && body.receipt.trim()
-      ? body.receipt.trim().slice(0, 40) : `loa-${Date.now()}`;
-    try {
-      const auth = Buffer.from(`${env.RAZORPAY_KEY_ID.trim()}:${env.RAZORPAY_KEY_SECRET.trim()}`)
-        .toString('base64');
-      const response = await fetch('https://api.razorpay.com/v1/orders', {
-        method: 'POST',
-        headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: Math.round(amount * 100), currency: 'INR', receipt,
-          notes: {
-            libraryId: account.id,
-            studentId: studentCtx ? studentCtx.student.studentId : (typeof body.studentId === 'string' ? body.studentId.slice(0, 32) : ''),
-          },
-        }),
-      });
-      const order = await response.json().catch(() => ({}));
-      if (!response.ok || !order.id) {
-        const message = (order.error && order.error.description)
-          ? String(order.error.description).slice(0, 500)
-          : `Razorpay API returned ${response.status}.`;
-        await audit('owner.razorpay.order', 'owner', account.id, { status: 'failed', amount });
-        return sendJson(res, 502, { error: message, status: 'failed' });
+    /* ----- translation ----- */
+    if (route === 'translate' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const result = await translate.translate(
+          cleanText(body.text, 1000),
+          body.source || 'auto',
+          Array.isArray(body.targets) ? body.targets : []
+        );
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        if (err instanceof TranslateError) return fail(res, 502, err.message);
+        throw err;
       }
-      await audit('owner.razorpay.order', 'owner', account.id,
-        { status: 'created', amount, orderId: order.id });
-      // keyId is the public Razorpay key id (safe for checkout.js); the
-      // secret never leaves the server.
+    }
+
+    /* ----- rooms ----- */
+    if (route === 'rooms' && method === 'POST') {
+      const body = await readBody(req);
+      const user = await currentUser(req);
+      if (!user && !cleanText(body.name, 60)) {
+        return fail(res, 400, 'Enter your name to start a call, or sign in.');
+      }
+      let code = newRoomCode();
+      for (let i = 0; i < 5 && (await getRoom(code)); i += 1) code = newRoomCode();
+      const room = {
+        code,
+        title: cleanText(body.title, 80) || 'VoiceBridge Call',
+        createdBy: user ? user.id : null,
+        createdAt: new Date().toISOString(),
+        seq: 0,
+      };
+      await db.put('rooms', code, room);
+      const { member, token } = await addMember(room, {
+        user, name: body.name, language: body.language,
+      });
       return sendJson(res, 201, {
-        ok: true, orderId: order.id, amount: order.amount,
-        currency: order.currency, receipt: order.receipt,
-        keyId: env.RAZORPAY_KEY_ID.trim(),
-      });
-    } catch (err) {
-      return sendJson(res, 502, {
-        error: `Could not reach Razorpay API: ${String(err.message || err).slice(0, 300)}`,
-        status: 'failed',
+        ok: true, code, memberId: member.id, memberToken: token,
+        member: publicMember(member),
       });
     }
+
+    const roomMatch = route.match(/^rooms\/([A-Za-z0-9]{6})(?:\/(join|state|messages|heartbeat|leave))?$/);
+    if (roomMatch) {
+      const code = roomMatch[1].toUpperCase();
+      const action = roomMatch[2] || '';
+      const room = await getRoom(code);
+      if (!room) return fail(res, 404, 'Call code not found. Check the code and try again.');
+
+      if (action === 'join' && method === 'POST') {
+        const body = await readBody(req);
+        const user = await currentUser(req);
+        if (!user && !cleanText(body.name, 60)) {
+          return fail(res, 400, 'Enter your name to join the call.');
+        }
+        const { member, token } = await addMember(room, {
+          user, name: body.name, language: body.language,
+        });
+        const members = await roomMembers(code);
+        return sendJson(res, 200, {
+          ok: true, code, memberId: member.id, memberToken: token,
+          member: publicMember(member),
+          members: members.map(publicMember),
+          room: { code: room.code, title: room.title, createdAt: room.createdAt },
+        });
+      }
+
+      const member = await memberFromRequest(req, code);
+      if (!member) return fail(res, 401, 'Join the call first.');
+
+      if (action === 'heartbeat' && method === 'POST') {
+        const body = await readBody(req);
+        member.lastSeenAt = new Date().toISOString();
+        if (LANG_CODES.has(body.language)) member.language = body.language;
+        await db.put('members', member.id, member);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (action === 'leave' && method === 'POST') {
+        await db.del('members', member.id);
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (action === 'state' && method === 'GET') {
+        member.lastSeenAt = new Date().toISOString();
+        await db.put('members', member.id, member);
+        const since = Number(url.searchParams.get('since') || 0);
+        const [members, allMessages] = await Promise.all([
+          roomMembers(code), db.list('messages'),
+        ]);
+        const messages = allMessages
+          .filter((m) => m.roomCode === code && m.seq > since)
+          .sort((a, b) => a.seq - b.seq)
+          .slice(-100);
+        return sendJson(res, 200, {
+          ok: true,
+          room: { code: room.code, title: room.title, createdAt: room.createdAt },
+          members: members.map(publicMember),
+          messages,
+          seq: room.seq,
+        });
+      }
+
+      if (action === 'messages' && method === 'POST') {
+        const body = await readBody(req);
+        const text = cleanText(body.text, 1000);
+        if (!text) return fail(res, 400, 'Nothing to send.');
+        const sourceLang = LANG_CODES.has(body.sourceLang) ? body.sourceLang : member.language;
+        const members = await roomMembers(code);
+        const targetLangs = [...new Set(members.map((m) => m.language))];
+        // Client may supply translations (computed from the sender's
+        // phone); the server fills any missing language itself.
+        const translations = {};
+        if (body.translations && typeof body.translations === 'object') {
+          for (const lang of targetLangs) {
+            const value = cleanText(body.translations[lang], 1200);
+            if (value) translations[lang] = value;
+          }
+        }
+        let detected = sourceLang;
+        const missing = targetLangs.filter((l) => l !== sourceLang && !translations[l]);
+        if (missing.length) {
+          try {
+            const result = await translate.translate(text, sourceLang, missing);
+            Object.assign(translations, result.translations);
+            detected = result.detected || detected;
+          } catch {
+            // Message still goes out with the original text; receivers
+            // see the original and can retry translation on their side.
+          }
+        }
+        translations[sourceLang] = text;
+        room.seq += 1;
+        await db.put('rooms', code, room);
+        const message = {
+          id: newId(),
+          roomCode: code,
+          seq: room.seq,
+          memberId: member.id,
+          memberName: member.name,
+          kind: body.kind === 'text' ? 'text' : 'voice',
+          sourceLang: detected,
+          original: text,
+          translations,
+          createdAt: new Date().toISOString(),
+        };
+        await db.put('messages', message.id, message);
+        member.lastSeenAt = new Date().toISOString();
+        await db.put('members', member.id, member);
+        return sendJson(res, 201, { ok: true, message });
+      }
+    }
+
+    /* ----- contacts ----- */
+    if (route === 'contacts' && method === 'GET') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      const all = await db.list('contacts');
+      const contacts = all
+        .filter((c) => c.userId === user.id)
+        .sort((a, b) => Number(b.favourite) - Number(a.favourite)
+          || a.name.localeCompare(b.name));
+      return sendJson(res, 200, { ok: true, contacts });
+    }
+
+    if (route === 'contacts' && method === 'POST') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      const body = await readBody(req);
+      const name = cleanText(body.name, 60);
+      if (!name) return fail(res, 400, 'Enter the contact name.');
+      const contact = {
+        id: newId(),
+        userId: user.id,
+        name,
+        mobile: cleanText(body.mobile, 20),
+        language: LANG_CODES.has(body.language) ? body.language : 'en',
+        favourite: Boolean(body.favourite),
+        createdAt: new Date().toISOString(),
+      };
+      await db.put('contacts', contact.id, contact);
+      return sendJson(res, 201, { ok: true, contact });
+    }
+
+    const contactMatch = route.match(/^contacts\/([\w-]+)$/);
+    if (contactMatch && (method === 'PUT' || method === 'DELETE')) {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      const contact = await db.get('contacts', contactMatch[1]);
+      if (!contact || contact.userId !== user.id) return fail(res, 404, 'Contact not found.');
+      if (method === 'DELETE') {
+        await db.del('contacts', contact.id);
+        return sendJson(res, 200, { ok: true });
+      }
+      const body = await readBody(req);
+      if (body.name !== undefined) contact.name = cleanText(body.name, 60) || contact.name;
+      if (body.mobile !== undefined) contact.mobile = cleanText(body.mobile, 20);
+      if (LANG_CODES.has(body.language)) contact.language = body.language;
+      if (typeof body.favourite === 'boolean') contact.favourite = body.favourite;
+      await db.put('contacts', contact.id, contact);
+      return sendJson(res, 200, { ok: true, contact });
+    }
+
+    /* ----- history (consent-gated) ----- */
+    if (route === 'history' && method === 'GET') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      const all = await db.list('history');
+      const history = all
+        .filter((h) => h.userId === user.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 100);
+      return sendJson(res, 200, { ok: true, history, consent: user.historyConsent !== false });
+    }
+
+    if (route === 'history' && method === 'POST') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      if (user.historyConsent === false) {
+        return sendJson(res, 200, { ok: true, saved: false, reason: 'consent-off' });
+      }
+      const body = await readBody(req);
+      const entry = {
+        id: newId(),
+        userId: user.id,
+        title: cleanText(body.title, 120) || 'Translated call',
+        roomCode: cleanText(body.roomCode, 12),
+        participants: Array.isArray(body.participants)
+          ? body.participants.slice(0, 20).map((p) => cleanText(p, 60)) : [],
+        transcript: Array.isArray(body.transcript)
+          ? body.transcript.slice(0, 300).map((line) => ({
+            name: cleanText(line && line.name, 60),
+            original: cleanText(line && line.original, 1000),
+            translated: cleanText(line && line.translated, 1200),
+            sourceLang: cleanText(line && line.sourceLang, 5),
+            at: cleanText(line && line.at, 40),
+          })) : [],
+        createdAt: new Date().toISOString(),
+      };
+      await db.put('history', entry.id, entry);
+      return sendJson(res, 201, { ok: true, saved: true, entry });
+    }
+
+    const historyMatch = route.match(/^history\/([\w-]+)$/);
+    if (historyMatch && method === 'DELETE') {
+      const user = await currentUser(req);
+      if (!user) return fail(res, 401, 'Sign in required.');
+      if (historyMatch[1] === 'all') {
+        const all = await db.list('history');
+        await Promise.all(all.filter((h) => h.userId === user.id)
+          .map((h) => db.del('history', h.id)));
+        return sendJson(res, 200, { ok: true });
+      }
+      const entry = await db.get('history', historyMatch[1]);
+      if (!entry || entry.userId !== user.id) return fail(res, 404, 'History entry not found.');
+      await db.del('history', entry.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    /* ----- feedback ----- */
+    if (route === 'feedback' && method === 'POST') {
+      const body = await readBody(req);
+      const rating = body.rating === 'up' ? 'up' : body.rating === 'down' ? 'down' : null;
+      if (!rating) return fail(res, 400, 'Rating must be up or down.');
+      const user = await currentUser(req);
+      const entry = {
+        id: newId(),
+        userId: user ? user.id : null,
+        messageId: cleanText(body.messageId, 80),
+        original: cleanText(body.original, 500),
+        translated: cleanText(body.translated, 600),
+        sourceLang: cleanText(body.sourceLang, 5),
+        targetLang: cleanText(body.targetLang, 5),
+        rating,
+        createdAt: new Date().toISOString(),
+      };
+      await db.put('feedback', entry.id, entry);
+      return sendJson(res, 201, { ok: true });
+    }
+
+    /* ----- plans / integrations (honest status) ----- */
+    if (route === 'plans' && method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        paymentsLive: false,
+        plans: [
+          { id: 'free', name: 'Free', price: '₹0', features: ['Translated call rooms', 'All 19 languages', 'Standard AI voices', 'Face-to-face mode'] },
+          { id: 'premium', name: 'Premium', price: 'Coming soon', features: ['More calling minutes', 'Better voice quality', 'Faster translation', 'Priority support'] },
+          { id: 'business', name: 'Business', price: 'Coming soon', features: ['Higher calling limits', 'Group translation', 'Business features', 'Priority support'] },
+        ],
+        note: 'Payments are not live yet — nothing is charged. Free plan features work now.',
+      });
+    }
+
+    if (route === 'integrations' && method === 'GET') {
+      return sendJson(res, 200, {
+        ok: true,
+        integrations: [
+          { id: 'otp', name: 'Mobile OTP login', live: false, note: 'Needs an SMS provider (e.g. MSG91/Twilio) account and credentials. Mobile/email + password login works now.' },
+          { id: 'google', name: 'Google login', live: false, note: 'Needs a Google OAuth client ID/secret configured by the app owner.' },
+          { id: 'payments', name: 'Premium payments', live: false, note: 'Needs a payment provider (e.g. Razorpay) account and credentials. No fake checkout is shown.' },
+          { id: 'cellular', name: 'Cellular phone calls', live: false, note: 'Phones do not allow apps to translate normal SIM calls. VoiceBridge uses in-app internet call rooms instead.' },
+        ],
+      });
+    }
+
+    return fail(res, 404, 'Not found.');
   }
 
-
-  async function handleIntegrationTest(req, res, name) {
-    const account = await requireOwner(req, res);
-    if (!account) return;
-    const status = integrationStatus()[name];
-    if (!status || !status.configured) {
-      return integrationNotConfigured(res, 'Razorpay', status || integrationStatus().razorpay);
+  function serveStatic(req, res, url) {
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname === '/') pathname = '/index.html';
+    const filePath = path.normalize(path.join(PUBLIC_DIR, pathname));
+    if (!filePath.startsWith(PUBLIC_DIR)) {
+      res.writeHead(403); return res.end('Forbidden');
     }
-    return sendJson(res, 200, {
-      ok: true, configured: true, live: false, status: 'configured-unverified',
-      message: 'Razorpay credentials are present on the server, but not yet verified with a real provider call. Create a real order to verify.',
+    fs.readFile(filePath, (err, data) => {
+      if (err) {
+        // SPA fallback for app routes like /join/ABC123
+        return fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err2, html) => {
+          if (err2) { res.writeHead(404); return res.end('Not found'); }
+          res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
+          res.end(html);
+        });
+      }
+      const ext = path.extname(filePath);
+      const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream' };
+      if (pathname === '/sw.js') {
+        headers['Cache-Control'] = 'no-cache';
+        headers['Service-Worker-Allowed'] = '/';
+      } else if (ext === '.html' || ext === '.webmanifest') {
+        headers['Cache-Control'] = 'no-cache';
+      } else {
+        headers['Cache-Control'] = 'public, max-age=3600';
+      }
+      res.writeHead(200, headers);
+      res.end(data);
     });
   }
 
-  async function handleAdminComplaintAction(req, res, conversationId, action) {
-    const admin = await requireAdmin(req, res);
-    if (!admin) return;
-    const body = await readBody(req);
-    const accounts = await db.listAccountsForAdmin();
-    for (const a of accounts) {
-      const ws = await db.getWorkspace(a.id);
-      const conversations = ws && ws.data && Array.isArray(ws.data.conversations) ? ws.data.conversations : [];
-      const conv = conversations.find((c) => String(c.id) === String(conversationId));
-      if (!conv) continue;
-      const data = sanitiseWorkspace(ws.data, a, { validateConflicts: false });
-      const target = data.conversations.find((c) => String(c.id) === String(conversationId));
-      if (action === 'reply') {
-        const text = typeof body.body === 'string' ? body.body.trim().slice(0, 4000)
-          : (typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '');
-        if (!text) return fail(res, 400, 'Reply message is required.');
-        target.messages.push({ id: newId(), sender: 'admin', body: text, createdAt: new Date().toISOString() });
-        target.status = target.status === 'resolved' ? 'open' : (target.status || 'open');
-      } else {
-        target.status = 'resolved';
-      }
-      target.updatedAt = new Date().toISOString();
-      await db.saveWorkspace(a.id, data);
-      await audit(`admin.complaint.${action}`, 'admin', a.id, { conversationId });
-      return sendJson(res, 200, { ok: true, complaint: { ...target, accountId: a.id, libraryName: a.libraryName } });
-    }
-    return fail(res, 404, 'Complaint not found.');
-  }
-
-  /* ---------------- Password reset (Resend; honest 503 when unconfigured) ---------------- */
-  async function handlePasswordResetRequest(req, res) {
-    const status = integrationStatus().email;
-    if (!status.configured) return integrationNotConfigured(res, 'Email', status);
-    const body = await readBody(req);
-    if (rateLimited(req, 'password-reset')) {
-      return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    }
-    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase()
-      : (typeof body.identifier === 'string' && body.identifier.includes('@')
-        ? body.identifier.trim().toLowerCase() : '');
-    // Generic response either way: never reveal whether an account exists.
-    const generic = {
-      ok: true,
-      message: 'If an account with this email exists, a password reset link has been sent.',
-    };
-    if (!email || !isValidIdentifier(email)) return sendJson(res, 200, generic);
-    const account = await db.getAccountByEmail(email);
-    if (!account) return sendJson(res, 200, generic);
-    const token = newSessionToken();
-    await db.createPasswordReset({
-      tokenHash: hashToken(token), accountId: account.id,
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-      createdAt: new Date().toISOString(),
-    });
-    const baseUrl = (typeof env.APP_BASE_URL === 'string' && env.APP_BASE_URL.trim())
-      ? env.APP_BASE_URL.trim().replace(/\/$/, '')
-      : `https://${req.headers.host || 'localhost'}`;
-    const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(token)}`;
-    try {
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.RESEND_API_KEY.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: env.EMAIL_FROM.trim(),
-          to: [email],
-          subject: 'Reset your HML Library password',
-          text: `Namaste ${account.ownerName},\n\nReset your password for "${account.libraryName}" using this link (valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
-        }),
-      });
-      if (!response.ok) {
-        await audit('auth.password-reset.email-failed', 'owner', account.id, { status: response.status });
-      } else {
-        await audit('auth.password-reset.requested', 'owner', account.id, {});
-      }
-    } catch {
-      await audit('auth.password-reset.email-failed', 'owner', account.id, {});
-    }
-    return sendJson(res, 200, generic);
-  }
-
-  async function handlePasswordResetConfirm(req, res) {
-    const body = await readBody(req);
-    if (rateLimited(req, 'password-reset-confirm')) {
-      return fail(res, 429, 'Too many attempts. Please wait a few minutes and try again.');
-    }
-    const token = typeof body.token === 'string' ? body.token : '';
-    const newPassword = typeof body.newPassword === 'string' ? body.newPassword
-      : (typeof body.password === 'string' ? body.password : '');
-    if (!token) return fail(res, 400, 'Reset token is required.');
-    if (newPassword.length < 6) return fail(res, 400, 'New Password must be at least 6 characters.');
-    const record = await db.getPasswordReset(hashToken(token));
-    if (!record || record.usedAt || new Date(record.expiresAt).getTime() < Date.now()) {
-      return fail(res, 400, 'This reset link is invalid or has expired. Request a new one.');
-    }
-    const used = await db.usePasswordReset(hashToken(token));
-    if (!used) return fail(res, 400, 'This reset link is invalid or has expired. Request a new one.');
-    await db.updatePassword(record.accountId, await hashPassword(newPassword));
-    if (db.deleteAccountSessions) await db.deleteAccountSessions(record.accountId);
-    await audit('auth.password-reset.completed', 'owner', record.accountId, {});
-    await loginEvent('owner', '', true, 'password-reset', record.accountId);
-    return sendJson(res, 200, { ok: true, message: 'Password updated. Please sign in with your new password.' });
-  }
-
-  async function handler(req, res) {
+  const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
-      const pathname = url.pathname;
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Referrer-Policy', 'same-origin');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        + "img-src 'self' data:; connect-src 'self' https://api.mymemory.translated.net; "
+        + "media-src 'self' blob:; worker-src 'self'; manifest-src 'self'; "
+        + "frame-ancestors 'self'; base-uri 'self'"
+      );
+      if (isProd) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
 
-      if (pathname === '/health' && req.method === 'GET') {
-        return sendJson(res, 200, { ok: true, service: 'hml-library', time: new Date().toISOString() });
+      if (url.pathname === '/health') {
+        return sendJson(res, 200, {
+          ok: true, service: 'voicebridge-ai', time: new Date().toISOString(),
+        });
       }
-
-      if (pathname.startsWith('/api/')) {
-        if (pathname === '/api/admin/status' && req.method === 'GET') {
-          const admin = await db.getAdmin();
-          let signedIn = false;
-          const token = parseCookies(req)[ADMIN_COOKIE];
-          if (token) {
-            const session = await db.getAdminSession(hashToken(token));
-            signedIn = Boolean(session && new Date(session.expiresAt).getTime() >= Date.now());
-          }
-          return sendJson(res, 200, { setupRequired: !admin, signedIn });
-        }
-        if (pathname === '/api/admin/setup' && req.method === 'POST') return await handleAdminSetup(req, res);
-        if (pathname === '/api/admin/signin' && req.method === 'POST') return await handleAdminSignin(req, res);
-        if (pathname === '/api/admin/signout' && req.method === 'POST') {
-          const token = parseCookies(req)[ADMIN_COOKIE];
-          if (token) await db.deleteAdminSession(hashToken(token));
-          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(req, ADMIN_COOKIE, '', 0) });
-        }
-        if (pathname === '/api/admin/me' && req.method === 'GET') {
-          const admin = await requireAdmin(req, res);
-          if (!admin) return;
-          const record = await db.getAdmin();
-          return sendJson(res, 200, { admin: true, mfaEnabled: Boolean(record && record.mfaEnabled) });
-        }
-        if (pathname === '/api/admin/overview' && req.method === 'GET') return await handleAdminOverview(req, res);
-        if (pathname === '/api/admin/settings' && (req.method === 'GET' || req.method === 'PUT')) {
-          return await handleAdminSettings(req, res);
-        }
-        if (pathname === '/api/admin/plans' && req.method === 'GET') {
-          const admin = await requireAdmin(req, res); if (!admin) return;
-          const settings = await getPlatformSettings();
-          return sendJson(res, 200, { plans: settings.plans });
-        }
-        if (pathname === '/api/admin/plans' && req.method === 'POST') return await handleAdminCreatePlan(req, res);
-        if (pathname === '/api/admin/announcements' && req.method === 'POST') return await handleAdminAnnouncement(req, res);
-        if (pathname === '/api/admin/audit' && req.method === 'GET') return await handleAdminAudit(req, res, url);
-        if (pathname === '/api/admin/complaints' && req.method === 'GET') return await handleAdminComplaints(req, res, url);
-        const adminComplaintMatch = pathname.match(/^\/api\/admin\/complaints\/([^/]+)\/(reply|resolve)$/);
-        if (adminComplaintMatch && req.method === 'POST') {
-          return await handleAdminComplaintAction(req, res, decodeURIComponent(adminComplaintMatch[1]), adminComplaintMatch[2]);
-        }
-        const adminMfaMatch = pathname.match(/^\/api\/admin\/mfa\/(setup|verify|disable)$/);
-        if (adminMfaMatch && req.method === 'POST') return await handleAdminMfa(req, res, adminMfaMatch[1]);
-        if (pathname === '/api/admin/change-password' && req.method === 'POST') {
-          const adminSession = await requireAdmin(req, res);
-          if (!adminSession) return;
-          const body = await readBody(req);
-          const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-          const next = typeof body.newPassword === 'string' ? body.newPassword : '';
-          const confirm = typeof body.confirmPassword === 'string' ? body.confirmPassword : '';
-          const admin = await db.getAdmin();
-          if (!admin || !(await verifyPassword(current, admin.passwordHash))) {
-            return fail(res, 401, 'Current admin password is incorrect.');
-          }
-          if (next.length < 8) return fail(res, 400, 'New admin password must be at least 8 characters.');
-          if (confirm && confirm !== next) return fail(res, 400, 'Passwords do not match.');
-          await db.updateAdminPassword(await hashPassword(next));
-          await db.deleteAdminSessionsExcept(adminSession.tokenHash);
-          return sendJson(res, 200, { ok: true });
-        }
-        if (pathname === '/api/admin/libraries' && req.method === 'GET') return await handleAdminLibraries(req, res, url);
-        const adminActionMatch = pathname.match(/^\/api\/admin\/libraries\/([^/]+)\/(approve|reject|suspend|reactivate|monthly-fee|fee-paid|notify|plan)$/);
-        if (adminActionMatch && req.method === 'POST') {
-          return await handleAdminLibraryAction(
-            req, res, decodeURIComponent(adminActionMatch[1]), adminActionMatch[2]);
-        }
-        const adminDeleteMatch = pathname.match(/^\/api\/admin\/libraries\/([^/]+)$/);
-        if (adminDeleteMatch && req.method === 'DELETE') {
-          const admin = await requireAdmin(req, res);
-          if (!admin) return;
-          const removed = await db.deleteAccount(decodeURIComponent(adminDeleteMatch[1]));
-          if (!removed) return fail(res, 404, 'Library not found.');
-          await audit('admin.library.delete', 'admin', decodeURIComponent(adminDeleteMatch[1]), {});
-          return sendJson(res, 200, { ok: true, removed: true });
-        }
-        if (pathname === '/api/libraries' && req.method === 'GET') {
-          return sendJson(res, 200, { libraries: await db.listLibraries() });
-        }
-        if (pathname === '/api/auth/signup' && req.method === 'POST') return await handleSignup(req, res);
-        if (pathname === '/api/auth/signin' && req.method === 'POST') return await handleSignin(req, res);
-        if (pathname === '/api/auth/password-reset/request' && req.method === 'POST') {
-          return await handlePasswordResetRequest(req, res);
-        }
-        if (pathname === '/api/auth/password-reset/confirm' && req.method === 'POST') {
-          return await handlePasswordResetConfirm(req, res);
-        }
-        if (pathname === '/api/student/messages' && (req.method === 'GET' || req.method === 'POST')) {
-          return await handleStudentMessages(req, res);
-        }
-        if (pathname === '/api/student/signin' && req.method === 'POST') return await handleStudentSignin(req, res);
-        if (pathname === '/api/student/me' && req.method === 'GET') return await handleStudentMe(req, res);
-        if (pathname === '/api/student/focus-session' && req.method === 'POST') return await handleStudentFocusSession(req, res);
-        if (pathname === '/api/student/signout' && req.method === 'POST') {
-          const token = parseCookies(req)[STUDENT_COOKIE];
-          if (token) await db.deleteStudentSession(hashToken(token));
-          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(req, STUDENT_COOKIE, '', 0) });
-        }
-        if (pathname === '/api/auth/signout' && req.method === 'POST') {
-          const token = parseCookies(req)[OWNER_COOKIE];
-          if (token) await db.deleteSession(hashToken(token));
-          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookieHeader(req, OWNER_COOKIE, '', 0) });
-        }
-        if (pathname === '/api/auth/me' && req.method === 'GET') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          return sendJson(res, 200, { account: publicAccount(account) });
-        }
-        if (pathname === '/api/auth/change-password' && req.method === 'POST') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          const body = await readBody(req);
-          const current = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-          const next = typeof body.newPassword === 'string' ? body.newPassword : '';
-          if (!(await verifyPassword(current, account.passwordHash))) return fail(res, 401, 'Current Password is incorrect.');
-          if (next.length < 6) return fail(res, 400, 'New Password must be at least 6 characters.');
-          await db.updatePassword(account.id, await hashPassword(next));
-          return sendJson(res, 200, { ok: true });
-        }
-        if (pathname === '/api/owner/notices' && req.method === 'GET') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          const fee = await ownerFeeStatus(account, currentMonth());
-          const notifications = await db.listNotifications(account.id);
-          return sendJson(res, 200, {
-            ...fee,
-            currentMonth: fee.month,
-            unreadCount: notifications.filter((n) => !n.readAt).length,
-            notifications: notifications.slice(0, 20).map((n) => ({
-              id: n.id, message: n.message, month: n.month, amount: n.amount,
-              type: n.type || 'admin', title: n.title || '',
-              createdAt: n.createdAt, readAt: n.readAt,
-            })),
-          });
-        }
-        if (pathname === '/api/owner/notices/read' && req.method === 'POST') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          await db.markNotificationsRead(account.id);
-          return sendJson(res, 200, { ok: true });
-        }
-        if (pathname === '/api/owner/notifications' && req.method === 'GET') {
-          return await handleOwnerNotifications(req, res);
-        }
-        if (pathname === '/api/owner/notifications/read' && req.method === 'POST') {
-          return await handleOwnerNotifications(req, res);
-        }
-        if (pathname === '/api/owner/conversations' && req.method === 'GET') {
-          return await handleOwnerConversations(req, res);
-        }
-        const ownerConvMatch = pathname.match(/^\/api\/owner\/conversations\/([^/]+)\/(reply|resolve|status)$/);
-        if (ownerConvMatch && req.method === 'POST') {
-          return await handleOwnerConversationAction(
-            req, res, decodeURIComponent(ownerConvMatch[1]), ownerConvMatch[2]);
-        }
-        if (pathname === '/api/integrations/status' && req.method === 'GET') {
-          const who = await requireOwnerOrAdmin(req, res);
-          if (!who) return;
-          return sendJson(res, 200, { integrations: integrationStatus() });
-        }
-        if (pathname === '/api/owner/whatsapp/reminders' && req.method === 'GET') {
-          return await handleWhatsappRemindersGet(req, res);
-        }
-        if (pathname === '/api/owner/whatsapp/schedule' && req.method === 'POST') {
-          return await handleWhatsappSchedule(req, res);
-        }
-        if (pathname === '/api/owner/whatsapp/queue/refresh' && req.method === 'POST') {
-          return await handleWhatsappQueueRefresh(req, res);
-        }
-        const waQueueMatch = pathname.match(/^\/api\/owner\/whatsapp\/queue\/([^/]+)\/cancel$/);
-        if (waQueueMatch && req.method === 'POST') {
-          return await handleWhatsappQueueCancel(req, res, decodeURIComponent(waQueueMatch[1]));
-        }
-        if (pathname === '/api/owner/payments/razorpay/order' && req.method === 'POST') {
-          return await handleRazorpayOrder(req, res);
-        }
-        if (pathname === '/api/owner/razorpay/test' && req.method === 'POST') return await handleIntegrationTest(req, res, 'razorpay');
-        if (pathname === '/api/student/razorpay/order' && req.method === 'POST') {
-          const ctx = await requireStudent(req, res);
-          if (!ctx) return;
-          return await handleRazorpayOrder(req, res, ctx);
-        }
-        if (pathname === '/api/workspace' && req.method === 'GET') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          const workspace = await loadWorkspace(account);
-          const month = validMonth(url.searchParams.get('month')) || undefined;
-          return sendJson(res, 200, {
-            workspace: workspace.data, version: workspace.version, updatedAt: workspace.updatedAt,
-            account: publicAccount(account),
-            // Auto fee reminders + analytics, computed server-side from
-            // real workspace data (nothing fabricated).
-            reminders: computeFeeReminders(workspace.data),
-            analytics: computeAnalytics(workspace.data, month),
-            integrations: integrationStatus(),
-          });
-        }
-        if (pathname === '/api/workspace' && req.method === 'PUT') {
-          const account = await requireOwner(req, res);
-          if (!account) return;
-          const body = await readBody(req);
-          // sanitiseWorkspace throws 409 on seat/shift conflicts and on
-          // assigning an unavailable seat.
-          const clean = sanitiseWorkspace(body.workspace, account);
-          // WhatsApp reminder schedule/list are server-owned (changed via
-          // /api/owner/whatsapp/*). Preserving the stored copies stops a
-          // stale browser tab from resurrecting a cancelled reminder.
-          const existingWs = await loadWorkspace(account);
-          const existingClean = sanitiseWorkspace(
-            existingWs.data, account, { validateConflicts: false });
-          clean.whatsapp.schedule = existingClean.whatsapp.schedule;
-          clean.whatsapp.queue = existingClean.whatsapp.queue;
-          clean.whatsapp.deliveryLog = [];
-          mergeServerOwned(clean, existingClean);
-          applyMonthlyFeeCycle(clean); // purana tab cycle wapas na kare
-          const saved = await db.saveWorkspace(account.id, clean);
-          return sendJson(res, 200, {
-            workspace: saved.data, version: saved.version, updatedAt: saved.updatedAt,
-            reminders: computeFeeReminders(saved.data),
-            analytics: computeAnalytics(saved.data),
-          });
-        }
-        return fail(res, 404, 'Not found.');
+      if (url.pathname.startsWith('/api/')) {
+        return await handleApi(req, res, url);
       }
-
-      if (req.method === 'GET' && STATIC[pathname]) {
-        const [file, type] = STATIC[pathname];
-        const filePath = path.join(PUBLIC_DIR, file);
-        const stat = fs.statSync(filePath);
-        const etag = '"' + stat.size + '-' + Math.round(stat.mtimeMs) + '"';
-        securityHeaders(res);
-        // Icons lambe samay cache, baaki shell no-cache+ETag taaki naya
-        // deploy turant dikhe. Service worker hamesha fresh check ho.
-        const cacheControl = pathname.startsWith('/icons/')
-          ? 'public, max-age=604800, immutable'
-          : 'no-cache';
-        const extra = pathname === '/sw.js' ? { 'Service-Worker-Allowed': '/' } : {};
-        // ETag: dobara khulne par file phir download nahi hoti (304),
-        // lekin naya deploy turant dikhta hai kyunki etag badal jata hai.
-        if (req.headers['if-none-match'] === etag) {
-          res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl, ...extra });
-          return res.end();
-        }
-        res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cacheControl, ETag: etag, ...extra });
-        return res.end(fs.readFileSync(filePath));
+      if (req.method !== 'GET') {
+        res.writeHead(405); return res.end('Method not allowed');
       }
-      return fail(res, 404, 'Not found.');
+      return serveStatic(req, res, url);
     } catch (err) {
-      const status = err.status || 500;
-      if (status >= 500) console.error(err);
-      if (!res.headersSent) return fail(res, status, status >= 500 ? 'Something went wrong. Please try again.' : err.message);
-      return res.end();
+      console.error(err);
+      if (!res.headersSent) fail(res, err.status || 500, err.status ? err.message : 'Something went wrong.');
+      return undefined;
     }
-  }
+  });
 
-  return http.createServer(handler);
+  return server;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, AVATAR_COLORS };

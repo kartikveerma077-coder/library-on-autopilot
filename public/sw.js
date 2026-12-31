@@ -1,9 +1,9 @@
 'use strict';
-/* HML Library service worker.
-   Sirf app shell/static cache hota hai taaki app jaldi khule.
-   API/auth/workspace data KABHI cache nahi hota — data hamesha server se,
-   taaki website aur phone app me same fresh data dikhe. */
-const CACHE = 'hml-shell-v3';
+/* VoiceBridge AI service worker.
+   Only the app shell/static files are cached so the app opens fast.
+   API/auth/call data is NEVER cached — always fresh from the server,
+   so every phone in a call sees the same live state. */
+const CACHE = 'voicebridge-shell-v1';
 const SHELL = [
   '/',
   '/index.html',
@@ -37,38 +37,24 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // API/auth/workspace: hamesha network, kabhi cache nahi.
+  // API + health: always network, never cache.
   if (url.pathname.startsWith('/api/') || url.pathname === '/health') return;
-
-  // Page navigation: network-first, offline ho to cached shell.
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((cache) => cache.put('/index.html', copy));
-          return res;
-        })
-        .catch(() => caches.match('/index.html'))
+      fetch(req).catch(() => caches.match('/index.html'))
     );
     return;
   }
-
-  // Static files: stale-while-revalidate (turant khule, peeche update ho).
-  if (SHELL.includes(url.pathname)) {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        const network = fetch(req)
-          .then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((cache) => cache.put(req, copy));
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || network;
-      })
-    );
-  }
+  event.respondWith(
+    caches.match(req).then((cached) => {
+      const network = fetch(req).then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      }).catch(() => cached);
+      return cached || network;
+    })
+  );
 });

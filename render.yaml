@@ -1,21 +1,11 @@
-# Render Blueprint for HML Library.
-#
-# One-click deploy: Render Dashboard -> New -> Blueprint -> connect the
-# GitHub repo containing this file (render.yaml must be at the repo root;
-# if this app lives in an app/ subfolder, copy this file to the repo root
-# and add `rootDir: app` to the web service below).
-#
-# This creates:
-#   - a free Node web service named "hml-library"
-#     (public URL: https://hml-library.onrender.com if the name
-#      is available; otherwise Render appends a suffix)
-#   - a free Postgres database wired in via DATABASE_URL
-#
-# Single-library app: no admin setup/approval step needed.
+# Render Blueprint for VoiceBridge AI (alternative to Vercel + Neon).
+# Creates a free Node web service + free Postgres wired via DATABASE_URL.
+# Note: Render may ask for a card for identity verification even on free
+# resources; Vercel Hobby + Neon free needs no card.
 
 services:
   - type: web
-    name: hml-library
+    name: voicebridge-ai
     runtime: node
     plan: free
     region: singapore
@@ -28,12 +18,12 @@ services:
         value: production
       - key: DATABASE_URL
         fromDatabase:
-          name: hml-library-db
+          name: voicebridge-ai-db
           property: connectionString
 
 databases:
-  - name: hml-library-db
-    databaseName: hml_library
-    user: hml_library
+  - name: voicebridge-ai-db
+    databaseName: voicebridge_ai
+    user: voicebridge_ai
     plan: free
     region: singapore
