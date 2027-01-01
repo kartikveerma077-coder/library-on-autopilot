@@ -3,280 +3,266 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>VoiceBridge AI — Speak Your Language. Understand Every Language.</title>
-<meta name="description" content="Real-time AI voice translator calls in 19 languages. Speak Hindi, they hear English.">
-<meta name="theme-color" content="#0a1440">
+<title>NOVA AI — Personal AI Agent</title>
+<meta name="description" content="NOVA AI: voice and text personal agent for tasks, reminders, automations, business and memory.">
+<meta name="theme-color" content="#05070d">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="/icons/icon.svg">
-<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="VoiceBridge">
+<meta name="apple-mobile-web-app-title" content="NOVA AI">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="bg-glow" aria-hidden="true"></div>
-<header class="topbar">
-  <div class="brand">
-    <img src="/icons/icon.svg" alt="" class="brand-icon">
-    <div>
-      <div class="brand-name">VoiceBridge <span>AI</span></div>
-      <div class="brand-tag">Speak your language. Understand every language.</div>
-    </div>
-  </div>
-  <div class="topbar-right">
-    <span id="netDot" class="net-dot" title="Internet status"></span>
-    <button id="installBtn" class="btn btn-ghost btn-small hidden" type="button">📱 Install App</button>
-    <button id="authBtn" class="btn btn-ghost btn-small" type="button">Sign In</button>
-  </div>
-</header>
-
-<main id="app" class="app">
-  <!-- HOME -->
-  <section id="view-home" class="view">
-    <div class="hero card">
-      <div class="wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-      <h1>Talk to anyone.<br><span class="grad-text">In any language.</span></h1>
-      <p class="muted">Start a translated call, share the code, and each person speaks their own language — the other side hears it spoken aloud in theirs, with live subtitles.</p>
-      <label class="field">
-        <span>Your name</span>
-        <input id="homeName" type="text" autocomplete="name" placeholder="e.g. Harshit">
-      </label>
-      <label class="field">
-        <span>Your language</span>
-        <select id="homeLang"></select>
-      </label>
-      <button id="startCallBtn" class="btn btn-primary btn-big" type="button">🎙️ Start Translated Call</button>
-      <div class="join-row">
-        <input id="joinCode" type="text" maxlength="6" placeholder="CALL CODE" autocomplete="off" autocapitalize="characters">
-        <button id="joinCallBtn" class="btn btn-secondary" type="button">Join Call</button>
-      </div>
-      <p class="hint">Joining is free and needs no account — just your name and language. Works on any phone browser.</p>
-    </div>
-
-    <div class="grid-2">
-      <button class="card action-card" id="goFaceBtn" type="button">
-        <div class="action-emoji">👥</div>
-        <div class="action-title">Face to Face</div>
-        <div class="muted small">One phone, two people, two languages.</div>
-      </button>
-      <button class="card action-card" id="goQuickBtn" type="button">
-        <div class="action-emoji">⚡</div>
-        <div class="action-title">Quick Translate</div>
-        <div class="muted small">Speak or type, hear the translation.</div>
-      </button>
-      <button class="card action-card" id="goContactsBtn" type="button">
-        <div class="action-emoji">⭐</div>
-        <div class="action-title">Contacts</div>
-        <div class="muted small">Saved people and their languages.</div>
-      </button>
-      <button class="card action-card" id="goHistoryBtn" type="button">
-        <div class="action-emoji">🕘</div>
-        <div class="action-title">History</div>
-        <div class="muted small">Past call transcripts you chose to save.</div>
-      </button>
-    </div>
-
-    <div class="card">
-      <h2>How it works</h2>
-      <ol class="steps">
-        <li>Tap <b>Start Translated Call</b> and share the 6-letter code or link.</li>
-        <li>The other person opens it on their phone and picks their language.</li>
-        <li>Hold the mic button and speak — they hear your words spoken in their language, with subtitles. Typing works too.</li>
-      </ol>
-      <p class="hint">🎧 Tip: use earphones for the clearest voice. Microphone speech works best in Chrome/Edge; typing always works everywhere.</p>
-    </div>
-  </section>
-
-  <!-- CALL -->
-  <section id="view-call" class="view hidden">
-    <div class="card call-card">
-      <div class="call-head">
-        <div>
-          <div class="call-title" id="callTitle">VoiceBridge Call</div>
-          <div class="muted small"><span id="callTimer">00:00</span> · <span id="callStatus">Connecting…</span></div>
-        </div>
-        <div class="code-box">
-          <div class="code-label">Call code</div>
-          <div class="code-value" id="callCode">------</div>
-        </div>
-      </div>
-      <div class="share-row">
-        <button id="copyLinkBtn" class="btn btn-secondary btn-small" type="button">🔗 Copy Invite Link</button>
-        <button id="shareLinkBtn" class="btn btn-secondary btn-small" type="button">📤 Share</button>
-      </div>
-      <div id="members" class="members"></div>
-      <div class="wave wave-call" id="callWave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
-      <div id="subtitles" class="subtitles" aria-live="polite"></div>
-      <div class="call-controls">
-        <button id="muteBtn" class="ctl" type="button" title="Mute microphone">🎤<span>Mute</span></button>
-        <button id="speakerBtn" class="ctl on" type="button" title="Speaker on/off">🔊<span>Speaker</span></button>
-        <button id="translateToggleBtn" class="ctl on" type="button" title="Translation on/off">🌐<span>Translate</span></button>
-        <button id="endCallBtn" class="ctl end" type="button" title="End call">📞<span>End</span></button>
-      </div>
-      <div class="voice-row">
-        <label>Voice
-          <select id="voiceGender">
-            <option value="female">Female</option>
-            <option value="male">Male</option>
-          </select>
-        </label>
-        <label>Speed
-          <input id="voiceSpeed" type="range" min="0.6" max="1.4" step="0.1" value="1">
-        </label>
-        <label>My language
-          <select id="callLang"></select>
-        </label>
-      </div>
-      <div class="speak-row">
-        <button id="micBtn" class="btn btn-primary btn-mic" type="button">🎙️ Hold &amp; Speak</button>
-      </div>
-      <form id="chatForm" class="chat-row">
-        <input id="chatInput" type="text" placeholder="Or type here — it will be spoken to them…" autocomplete="off">
-        <button class="btn btn-secondary" type="submit">Send</button>
-      </form>
-      <p class="hint" id="micHint"></p>
-    </div>
-  </section>
-
-  <!-- FACE TO FACE -->
-  <section id="view-face" class="view hidden">
-    <div class="card">
-      <h2>👥 Face to Face</h2>
-      <p class="muted small">One phone between two people. Each side speaks, the other side hears the translation.</p>
-      <div class="face-panel" id="facePanelA">
-        <div class="face-head"><span class="face-who">Person A</span><select id="faceLangA"></select></div>
-        <div class="face-output" id="faceOutA"></div>
-        <div class="face-actions">
-          <button class="btn btn-primary" id="faceMicA" type="button">🎙️ Speak</button>
-          <form class="chat-row grow" id="faceFormA">
-            <input id="faceInputA" type="text" placeholder="Type…" autocomplete="off">
-            <button class="btn btn-secondary" type="submit">Translate</button>
-          </form>
-        </div>
-      </div>
-      <div class="face-swap"><button id="faceSwapBtn" class="btn btn-ghost btn-small" type="button">⇅ Swap languages</button></div>
-      <div class="face-panel" id="facePanelB">
-        <div class="face-head"><span class="face-who">Person B</span><select id="faceLangB"></select></div>
-        <div class="face-output" id="faceOutB"></div>
-        <div class="face-actions">
-          <button class="btn btn-primary" id="faceMicB" type="button">🎙️ Speak</button>
-          <form class="chat-row grow" id="faceFormB">
-            <input id="faceInputB" type="text" placeholder="Type…" autocomplete="off">
-            <button class="btn btn-secondary" type="submit">Translate</button>
-          </form>
-        </div>
-      </div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-
-  <!-- QUICK -->
-  <section id="view-quick" class="view hidden">
-    <div class="card">
-      <h2>⚡ Quick Voice Translate</h2>
-      <div class="lang-pair">
-        <select id="quickFrom"></select>
-        <button id="quickSwapBtn" class="btn btn-ghost btn-small" type="button">⇄</button>
-        <select id="quickTo"></select>
-      </div>
-      <textarea id="quickInput" rows="3" placeholder="Speak or type here…"></textarea>
-      <div class="row-gap">
-        <button id="quickMicBtn" class="btn btn-primary" type="button">🎙️ Speak</button>
-        <button id="quickTranslateBtn" class="btn btn-secondary" type="button">Translate</button>
-      </div>
-      <div id="quickOutput" class="quick-output"></div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-
-  <!-- CONTACTS -->
-  <section id="view-contacts" class="view hidden">
-    <div class="card">
-      <h2>⭐ Contacts</h2>
-      <div id="contactsBody"></div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-
-  <!-- HISTORY -->
-  <section id="view-history" class="view hidden">
-    <div class="card">
-      <h2>🕘 History</h2>
-      <div id="historyBody"></div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-
-  <!-- PLANS + SETTINGS -->
-  <section id="view-plans" class="view hidden">
-    <div class="card">
-      <h2>💎 Plans</h2>
-      <div id="plansBody"></div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-
-  <section id="view-settings" class="view hidden">
-    <div class="card">
-      <h2>⚙️ Settings &amp; Privacy</h2>
-      <div id="settingsBody"></div>
-      <button class="btn btn-ghost" data-back type="button">← Back</button>
-    </div>
-  </section>
-</main>
-
-<nav class="bottom-nav">
-  <button data-nav="home" class="on" type="button">🏠<span>Home</span></button>
-  <button data-nav="face" type="button">👥<span>Face</span></button>
-  <button data-nav="quick" type="button">⚡<span>Quick</span></button>
-  <button data-nav="plans" type="button">💎<span>Plans</span></button>
-  <button data-nav="settings" type="button">⚙️<span>Settings</span></button>
-</nav>
-
-<!-- AUTH MODAL -->
-<div id="authModal" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-card">
-    <button class="modal-close" id="authClose" type="button" aria-label="Close">✕</button>
-    <h2 id="authTitle">Welcome to VoiceBridge AI</h2>
-    <div class="tabs">
-      <button id="tabLogin" class="tab on" type="button">Sign In</button>
-      <button id="tabSignup" class="tab" type="button">Create Account</button>
-    </div>
-    <form id="authForm">
-      <label class="field hidden" id="authNameField"><span>Your name</span>
-        <input id="authName" type="text" autocomplete="name" placeholder="Your name">
-      </label>
-      <label class="field"><span>Mobile number or email</span>
-        <input id="authIdentifier" type="text" autocomplete="username" placeholder="9876543210 or you@email.com">
-      </label>
-      <label class="field"><span>Password</span>
-        <input id="authPassword" type="password" autocomplete="current-password" placeholder="Minimum 6 characters">
-      </label>
-      <div id="signupExtra" class="hidden">
-        <label class="field"><span>Country</span>
-          <input id="authCountry" type="text" autocomplete="country-name" placeholder="India">
-        </label>
-        <label class="field"><span>Preferred language</span>
-          <select id="authLang"></select>
-        </label>
-        <div class="field"><span>Avatar colour</span>
-          <div id="colorRow" class="color-row"></div>
-        </div>
-      </div>
-      <p class="form-error hidden" id="authError"></p>
-      <button class="btn btn-primary btn-big" id="authSubmit" type="submit">Sign In</button>
-    </form>
-    <p class="hint">OTP and Google login need provider setup by the app owner and are not live yet — mobile/email + password works now. Joining a call never needs an account.</p>
-  </div>
+<div id="installBar" class="install-bar hidden">
+  <span>📱 NOVA AI phone par install karo</span>
+  <button id="installBtn" class="btn gold small">Install</button>
+  <button id="installClose" class="btn ghost small">✕</button>
 </div>
 
-<div id="installModal" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-card">
-    <button class="modal-close" id="installClose" type="button" aria-label="Close">✕</button>
-    <h2>📱 Install VoiceBridge AI</h2>
-    <div id="installSteps"></div>
+<!-- AUTH -->
+<main id="authView" class="auth-wrap">
+  <div class="orb orb-lg" data-state="idle"><div class="orb-core"></div><div class="orb-ring"></div></div>
+  <h1 class="logo">NOVA <span>AI</span></h1>
+  <p class="tagline">Your personal AI agent. Bolo, NOVA karega.</p>
+  <div class="card auth-card">
+    <div class="tabs">
+      <button id="tabLogin" class="tab active">Sign In</button>
+      <button id="tabSignup" class="tab">Naya Account</button>
+    </div>
+    <form id="authForm">
+      <label id="nameRow" class="hidden">Naam<input id="authName" autocomplete="name" placeholder="Tumhara naam"></label>
+      <label>Mobile Number ya Email<input id="authId" autocomplete="username" placeholder="9876543210 ya email" required></label>
+      <label>Password<input id="authPass" type="password" autocomplete="current-password" placeholder="Kam se kam 6 characters" required></label>
+      <label id="langRow" class="hidden">Preferred Language
+        <select id="authLang"><option value="hinglish">Hinglish</option><option value="hindi">Hindi</option><option value="english">English</option></select>
+      </label>
+      <p id="authError" class="error hidden"></p>
+      <button class="btn primary big" id="authSubmit" type="submit">NOVA Mein Sign In Karo</button>
+    </form>
+    <p class="muted small">Account server par banta hai, data har user ka alag. Password kabhi chat me mat bhejna.</p>
+  </div>
+</main>
+
+<!-- APP -->
+<div id="appView" class="hidden">
+  <header class="topbar">
+    <div class="brand"><span class="brand-dot"></span>NOVA <b>AI</b></div>
+    <div class="top-actions">
+      <span id="onlineDot" class="online" title="Internet status">●</span>
+      <button id="logoutBtn" class="btn ghost small">Logout</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <!-- HOME -->
+    <section id="sec-home" class="section">
+      <div class="hero card">
+        <div class="orb" id="homeOrb" data-state="idle"><div class="orb-core"></div><div class="orb-ring"></div></div>
+        <div>
+          <h2 id="greeting">Namaste</h2>
+          <p class="muted" id="agentStatus">Agent ready hai. Bolo ya likho — task, reminder, kharcha, plan.</p>
+          <div class="quick-row">
+            <button class="chip" data-cmd="Kal ka plan banao">🗓️ Kal ka plan</button>
+            <button class="chip" data-cmd="My tasks">✅ My tasks</button>
+            <button class="chip" data-cmd="Expense report">📊 Expense report</button>
+          </div>
+        </div>
+      </div>
+      <div id="dueBox" class="card warn hidden"></div>
+      <div class="grid" id="dashCards"></div>
+      <div class="card"><h3>Recent Activity</h3><div id="recentActivity" class="list muted">—</div></div>
+    </section>
+
+    <!-- CHAT -->
+    <section id="sec-chat" class="section hidden">
+      <h2>AI Chat</h2>
+      <div id="chatBox" class="chat-box"></div>
+      <form id="chatForm" class="chat-form">
+        <button type="button" id="chatMic" class="btn round" title="Bol kar command do">🎙️</button>
+        <input id="chatInput" placeholder='Bolo/likho: "kal 5 baje meeting ka reminder lagao"' autocomplete="off">
+        <button class="btn primary" type="submit">Bhejo</button>
+      </form>
+      <p class="muted small">Examples: task add karo report bhejna · 500 kharcha add karo petrol · yaad rakho mera shop 9 baje khulta hai · YouTube par lofi music search karo</p>
+    </section>
+
+    <!-- VOICE -->
+    <section id="sec-voice" class="section hidden">
+      <h2>Voice Assistant</h2>
+      <div class="card center">
+        <div class="orb orb-lg" id="voiceOrb" data-state="idle"><div class="orb-core"></div><div class="orb-ring"></div></div>
+        <p id="voiceState" class="muted">Mic dabao aur bolo. Jawab awaaz me milega.</p>
+        <div class="wave" id="wave"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        <button id="voiceBtn" class="btn primary big">🎙️ Push to Talk</button>
+        <label class="inline">Voice
+          <select id="voiceGender"><option value="female">Female</option><option value="male">Male</option></select>
+        </label>
+        <label class="inline">Speed <input id="voiceSpeed" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+        <p id="voiceTranscript" class="transcript"></p>
+        <p id="voiceReply" class="reply"></p>
+      </div>
+    </section>
+
+    <!-- TASKS -->
+    <section id="sec-tasks" class="section hidden">
+      <h2>My Tasks & Reminders</h2>
+      <form id="taskForm" class="inline-form"><input id="taskTitle" placeholder="Naya task likho" required><button class="btn primary">Add</button></form>
+      <div id="taskList" class="list"></div>
+      <h3>Reminders</h3>
+      <form id="remForm" class="inline-form">
+        <input id="remTitle" placeholder="Reminder kya hai" required>
+        <input id="remWhen" type="datetime-local" required>
+        <button class="btn primary">Lagao</button>
+      </form>
+      <button id="notifBtn" class="btn ghost small">🔔 Browser notification allow karo (optional)</button>
+      <div id="remList" class="list"></div>
+    </section>
+
+    <!-- AUTOMATIONS -->
+    <section id="sec-automations" class="section hidden">
+      <h2>Automations</h2>
+      <div class="card">
+        <h3>Agent Mode</h3>
+        <div class="seg" id="modeSeg">
+          <button data-mode="manual">Manual</button>
+          <button data-mode="assisted">Assisted</button>
+          <button data-mode="autopilot">Autopilot</button>
+        </div>
+        <p class="muted small">Manual: har action approval. Assisted: important step par approval. Autopilot: sirf low-risk in-app kaam khud; message/call/paisa hamesha approval se.</p>
+      </div>
+      <form id="autoForm" class="inline-form"><input id="autoName" placeholder="Automation ka naam, jaise: Subah ka plan" required><button class="btn primary">Banao</button></form>
+      <div id="autoList" class="list"></div>
+    </section>
+
+    <!-- PHONE -->
+    <section id="sec-phone" class="section hidden">
+      <h2>Phone Assistant</h2>
+      <div class="card note">📞 Sach baat: web app SIM call answer/record/screen nahi kar sakti — ye phone ke security rule hai. Yaha se contact ko <b>call button</b> aur <b>WhatsApp ready message</b> milega, bhejna tumhare tap se hoga.</div>
+      <form id="contactForm" class="inline-form">
+        <input id="contactName" placeholder="Contact naam" required>
+        <input id="contactMobile" placeholder="Mobile number" inputmode="tel" required>
+        <button class="btn primary">Add</button>
+      </form>
+      <div id="contactList" class="list"></div>
+      <h3>Call Log (manual)</h3>
+      <form id="callLogForm" class="inline-form">
+        <input id="callLogName" placeholder="Kis se baat hui" required>
+        <input id="callLogNote" placeholder="Note / callback kab" >
+        <button class="btn primary">Save</button>
+      </form>
+      <div id="callLogList" class="list"></div>
+    </section>
+
+    <!-- APP CONTROL -->
+    <section id="sec-control" class="section hidden">
+      <h2>App Control</h2>
+      <div class="card note">Android settings, volume, dusri app ke andar tap — ye native Android app/accessibility permission se hota hai, web app se nahi. Yaha supported <b>quick-launch links</b> milte hain, kholna tumhare tap se.</div>
+      <form id="launchForm" class="inline-form">
+        <select id="launchApp"><option value="youtube">YouTube</option><option value="google">Google</option><option value="maps">Maps</option><option value="gmail">Gmail</option><option value="calendar">Calendar</option></select>
+        <input id="launchQuery" placeholder="Search kya karna hai">
+        <button class="btn primary">Link Banao</button>
+      </form>
+      <div id="launchResult"></div>
+    </section>
+
+    <!-- FILES -->
+    <section id="sec-files" class="section hidden">
+      <h2>File Manager</h2>
+      <div class="card">
+        <p class="muted">TXT / CSV / MD file upload karo ya text paste karo — summary, word count aur CSV totals milega. PDF/Excel direct read web version me nahi hai; unka text paste kar do.</p>
+        <input id="fileInput" type="file" accept=".txt,.csv,.md,text/plain,text/csv">
+        <textarea id="pasteText" rows="5" placeholder="Ya lamba text yaha paste karo..."></textarea>
+        <button id="analyseBtn" class="btn primary">Analyse Karo</button>
+        <div id="fileResult"></div>
+      </div>
+      <div class="card">
+        <h3>Report Download</h3>
+        <button id="reportBtn" class="btn gold">📄 Business Report (.txt) Download</button>
+        <button id="reportCsvBtn" class="btn ghost">CSV Download</button>
+      </div>
+      <h3>Saved Documents</h3>
+      <div id="docList" class="list"></div>
+    </section>
+
+    <!-- BUSINESS -->
+    <section id="sec-business" class="section hidden">
+      <h2>Business Assistant</h2>
+      <div class="grid" id="bizCards"></div>
+      <form id="expForm" class="inline-form">
+        <select id="expKind"><option value="expense">Kharcha</option><option value="income">Aamdani</option></select>
+        <input id="expAmount" type="number" min="0" step="any" placeholder="₹ Amount" required>
+        <input id="expNote" placeholder="Kis par / kis se" required>
+        <button class="btn primary">Add</button>
+      </form>
+      <div id="expList" class="list"></div>
+      <h3>Invoice Generator</h3>
+      <div class="card">
+        <input id="invCustomer" placeholder="Customer naam">
+        <div id="invItems"></div>
+        <button id="invAddItem" class="btn ghost small">+ Item</button>
+        <label class="inline">Tax % <input id="invTax" type="number" min="0" value="0"></label>
+        <button id="invMake" class="btn gold">Invoice Banao</button>
+        <div id="invResult"></div>
+      </div>
+      <h3>Customers</h3>
+      <form id="custForm" class="inline-form">
+        <input id="custName" placeholder="Customer naam" required>
+        <input id="custMobile" placeholder="Mobile">
+        <button class="btn primary">Add</button>
+      </form>
+      <div id="custList" class="list"></div>
+    </section>
+
+    <!-- MEMORY -->
+    <section id="sec-memory" class="section hidden">
+      <h2>Memory</h2>
+      <div class="card note">NOVA sirf wahi yaad rakhta hai jo tum bolo. <b>Password/OTP kabhi save mat karo</b> — system rok dega.</div>
+      <form id="memForm" class="inline-form"><input id="memText" placeholder="Yaad rakhne wali baat likho" required><button class="btn primary">Save</button></form>
+      <div class="quick-row">
+        <button id="memPause" class="btn ghost small">⏸️ Memory Pause/Resume</button>
+        <button id="memExport" class="btn ghost small">⬇️ Export JSON</button>
+      </div>
+      <div id="memList" class="list"></div>
+    </section>
+
+    <!-- CONNECTED -->
+    <section id="sec-connected" class="section hidden">
+      <h2>Connected Apps</h2>
+      <div id="connectedList" class="list"></div>
+      <p class="muted small">Gmail/Calendar ka real OAuth connection provider setup ke baad hoga. Tab tak supported link-based actions use karo — koi fake "connected" nahi dikhaya jayega.</p>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="sec-settings" class="section hidden">
+      <h2>Settings</h2>
+      <form id="settingsForm" class="card">
+        <label>Naam<input id="setName"></label>
+        <label>Mobile<input id="setMobile" inputmode="tel"></label>
+        <label>Language<select id="setLang"><option value="hinglish">Hinglish</option><option value="hindi">Hindi</option><option value="english">English</option></select></label>
+        <label>Agent Mode<select id="setMode"><option value="manual">Manual</option><option value="assisted">Assisted</option><option value="autopilot">Autopilot (low-risk only)</option></select></label>
+        <button class="btn primary">Save Karo</button>
+        <p id="settingsMsg" class="muted small"></p>
+      </form>
+      <div class="card"><h3>Activity Log</h3><div id="activityList" class="list muted">—</div></div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav" id="bottomNav">
+    <button data-sec="home" class="active">🏠<span>Home</span></button>
+    <button data-sec="chat">💬<span>Chat</span></button>
+    <button data-sec="voice">🎙️<span>Voice</span></button>
+    <button data-sec="tasks">✅<span>Tasks</span></button>
+    <button data-sec="more">•••<span>More</span></button>
+  </nav>
+  <div id="moreSheet" class="sheet hidden">
+    <button data-sec="automations">⚡ Automations</button>
+    <button data-sec="phone">📞 Phone Assistant</button>
+    <button data-sec="control">📱 App Control</button>
+    <button data-sec="files">📁 File Manager</button>
+    <button data-sec="business">💼 Business</button>
+    <button data-sec="memory">🧠 Memory</button>
+    <button data-sec="connected">🔗 Connected Apps</button>
+    <button data-sec="settings">⚙️ Settings</button>
   </div>
 </div>
 

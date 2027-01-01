@@ -1,303 +1,168 @@
 'use strict';
 const { test, before, after } = require('node:test');
-const assert = require('node:assert/strict');
+const assert = require('node:assert');
 const { createApp } = require('../src/app');
 const { MemoryAdapter } = require('../src/db');
-const { createTranslator, detectLanguage, LANGUAGES } = require('../src/translate');
+const agent = require('../src/agent');
 
-// Deterministic fake translation provider: no network in tests.
-const DICTIONARY = {
-  'mujhe kal subah airport jana hai': { en: 'I have to go to the airport tomorrow morning', ur: 'مجھے کل صبح ہوائی اڈے جانا ہے', es: 'Tengo que ir al aeropuerto mañana por la mañana' },
-  'hello how are you': { hi: 'नमस्ते, आप कैसे हैं', es: 'Hola, ¿cómo estás?', ur: 'ہیلو، آپ کیسے ہیں' },
-};
-function fakeProvider(text, source, target) {
-  const key = text.trim().toLowerCase();
-  const entry = DICTIONARY[key];
-  if (entry && entry[target]) {
-    return Promise.resolve({ text: entry[target], detected: source === 'auto' ? detectLanguage(text) : source });
-  }
-  return Promise.resolve({ text: `[${target}] ${text}`, detected: source === 'auto' ? detectLanguage(text) : source });
-}
-
-let server;
-let base;
+let server; let base;
+const aiAsk = async (prompt) => ({ text: `AI jawab: ${prompt}`, source: 'Mock free AI' });
 
 before(async () => {
-  const db = new MemoryAdapter();
-  await db.init();
-  const translator = createTranslator({ db, provider: fakeProvider });
-  server = createApp({ db, env: { NODE_ENV: 'test' }, translator });
-  await new Promise((resolve) => server.listen(0, resolve));
+  const db = new MemoryAdapter(); await db.init();
+  server = createApp({ db, env: { NODE_ENV: 'test' }, aiAsk });
+  await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-
 after(() => server.close());
 
-async function req(pathname, { method = 'GET', body, cookie, headers = {} } = {}) {
-  const res = await fetch(`${base}${pathname}`, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(cookie ? { Cookie: cookie } : {}),
-      ...headers,
-    },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const setCookie = res.headers.get('set-cookie');
-  let json = null;
-  try { json = await res.json(); } catch { /* non-json */ }
-  return { status: res.status, json, cookie: setCookie ? setCookie.split(';')[0] : cookie };
+function client() {
+  let cookie = '';
+  return async (path, opts = {}) => {
+    const res = await fetch(base + path, {
+      method: opts.method || 'GET',
+      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const set = res.headers.get('set-cookie');
+    if (set) cookie = set.split(';')[0];
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+}
+async function signup(c, id = '9876543210') {
+  const r = await c('/api/auth/signup', { method: 'POST', body: { name: 'Harshit', identifier: id, password: 'secret1', language: 'hinglish' } });
+  assert.equal(r.status, 201, JSON.stringify(r.data));
+  return r.data.user;
 }
 
-test('health and languages', async () => {
-  const health = await req('/health');
-  assert.equal(health.status, 200);
-  assert.equal(health.json.service, 'voicebridge-ai');
-  const langs = await req('/api/languages');
-  assert.equal(langs.json.languages.length, 19);
-  assert.equal(LANGUAGES.length, 19);
+test('health, homepage, manifest, sw', async () => {
+  const h = await (await fetch(`${base}/health`)).json();
+  assert.equal(h.ok, true); assert.equal(h.service, 'nova-ai');
+  const home = await (await fetch(`${base}/`)).text();
+  assert.match(home, /NOVA/); assert.match(home, /Voice Assistant/); assert.match(home, /Phone Assistant/);
+  const man = await (await fetch(`${base}/manifest.webmanifest`)).json();
+  assert.equal(man.name, 'NOVA AI'); assert.equal(man.display, 'standalone');
+  const sw = await (await fetch(`${base}/sw.js`)).text();
+  assert.match(sw, /never cache data|\/api\//);
 });
 
-test('language detection by script and Hinglish', () => {
-  assert.equal(detectLanguage('नमस्ते आप कैसे हैं'), 'hi');
-  assert.equal(detectLanguage('Mujhe kal subah airport jana hai'), 'hi');
-  assert.equal(detectLanguage('こんにちは'), 'ja');
-  assert.equal(detectLanguage('안녕하세요'), 'ko');
-  assert.equal(detectLanguage('你好'), 'zh');
-  assert.equal(detectLanguage('Привет'), 'ru');
-  assert.equal(detectLanguage('Hello my friend'), 'en');
-});
-
-test('signup, duplicate, login, me, profile', async () => {
-  const signup = await req('/api/auth/signup', {
-    method: 'POST',
-    body: { name: 'Harshit', identifier: '+91 98765-43210', password: 'secret1', country: 'India', language: 'hi' },
-  });
-  assert.equal(signup.status, 201);
-  assert.equal(signup.json.user.name, 'Harshit');
-  assert.equal(signup.json.user.identifier, '9876543210');
-  assert.ok(signup.cookie.includes('vb_session='));
-
-  const duplicate = await req('/api/auth/signup', {
-    method: 'POST',
-    body: { name: 'Other', identifier: '9876543210', password: 'secret2' },
-  });
-  assert.equal(duplicate.status, 409);
-
-  const wrong = await req('/api/auth/login', {
-    method: 'POST', body: { identifier: '9876543210', password: 'wrong-pass' },
-  });
-  assert.equal(wrong.status, 401);
-
-  const login = await req('/api/auth/login', {
-    method: 'POST', body: { identifier: '9876543210', password: 'secret1' },
-  });
-  assert.equal(login.status, 200);
-
-  const me = await req('/api/auth/me', { cookie: login.cookie });
-  assert.equal(me.json.user.name, 'Harshit');
-
-  const anon = await req('/api/auth/me');
-  assert.equal(anon.json.user, null);
-
-  const profile = await req('/api/profile', {
-    method: 'PUT', cookie: login.cookie, body: { language: 'pa', country: 'India' },
-  });
-  assert.equal(profile.json.user.language, 'pa');
-
-  const noAuth = await req('/api/profile', { method: 'PUT', body: { name: 'X' } });
-  assert.equal(noAuth.status, 401);
-});
-
-test('translate endpoint with auto-detect and multiple targets', async () => {
-  const r = await req('/api/translate', {
-    method: 'POST',
-    body: { text: 'Mujhe kal subah airport jana hai', source: 'auto', targets: ['en', 'ur', 'es'] },
-  });
-  assert.equal(r.status, 200);
-  assert.equal(r.json.detected, 'hi');
-  assert.equal(r.json.translations.en, 'I have to go to the airport tomorrow morning');
-  assert.ok(r.json.translations.ur.includes('ہوائی'));
-  assert.ok(r.json.translations.es.includes('aeropuerto'));
-
-  const same = await req('/api/translate', {
-    method: 'POST', body: { text: 'Hello', source: 'en', targets: ['en'] },
-  });
-  assert.equal(same.json.translations.en, 'Hello');
-});
-
-test('room create, guest join, translated message pipeline, presence', async () => {
-  const created = await req('/api/rooms', {
-    method: 'POST', body: { name: 'Harshit', language: 'hi' },
-  });
-  assert.equal(created.status, 201);
-  assert.match(created.json.code, /^[A-Z0-9]{6}$/);
-  const code = created.json.code;
-
-  const joined = await req(`/api/rooms/${code}/join`, {
-    method: 'POST', body: { name: 'Maria', language: 'es' },
-  });
-  assert.equal(joined.status, 200);
-  assert.equal(joined.json.members.length, 2);
-
-  // Hindi speaker sends; server translates into Spanish for Maria.
-  const sent = await req(`/api/rooms/${code}/messages`, {
-    method: 'POST',
-    headers: { 'X-Member-Token': created.json.memberToken },
-    body: { text: 'Mujhe kal subah airport jana hai', kind: 'voice', sourceLang: 'hi' },
-  });
-  assert.equal(sent.status, 201);
-  assert.equal(sent.json.message.translations.hi, 'Mujhe kal subah airport jana hai');
-  assert.ok(sent.json.message.translations.es.includes('aeropuerto'));
-
-  // Maria polls and sees the message + both members online.
-  const stateRes = await req(`/api/rooms/${code}/state?since=0`, {
-    headers: { 'X-Member-Token': joined.json.memberToken },
-  });
-  assert.equal(stateRes.status, 200);
-  assert.equal(stateRes.json.messages.length, 1);
-  assert.equal(stateRes.json.members.filter((m) => m.online).length, 2);
-
-  // Client-supplied translations are kept (phone fallback path).
-  const sent2 = await req(`/api/rooms/${code}/messages`, {
-    method: 'POST',
-    headers: { 'X-Member-Token': joined.json.memberToken },
-    body: {
-      text: 'Hola', kind: 'text', sourceLang: 'es',
-      translations: { hi: 'नमस्ते' },
-    },
-  });
-  assert.equal(sent2.json.message.translations.hi, 'नमस्ते');
-
-  // Auth boundaries: no token / wrong token cannot read or post.
-  const noToken = await req(`/api/rooms/${code}/state?since=0`);
-  assert.equal(noToken.status, 401);
-  const badToken = await req(`/api/rooms/${code}/messages`, {
-    method: 'POST',
-    headers: { 'X-Member-Token': 'not-a-real-token' },
-    body: { text: 'hi', sourceLang: 'en' },
-  });
-  assert.equal(badToken.status, 401);
-
-  const missing = await req('/api/rooms/ZZZZZZ/join', {
-    method: 'POST', body: { name: 'X', language: 'en' },
-  });
-  assert.equal(missing.status, 404);
-
-  const leave = await req(`/api/rooms/${code}/leave`, {
-    method: 'POST', headers: { 'X-Member-Token': joined.json.memberToken }, body: {},
-  });
-  assert.equal(leave.status, 200);
-});
-
-test('group room: third participant hears own language', async () => {
-  const created = await req('/api/rooms', {
-    method: 'POST', body: { name: 'A', language: 'hi' },
-  });
-  const code = created.json.code;
-  await req(`/api/rooms/${code}/join`, { method: 'POST', body: { name: 'B', language: 'en' } });
-  await req(`/api/rooms/${code}/join`, { method: 'POST', body: { name: 'C', language: 'ur' } });
-  const sent = await req(`/api/rooms/${code}/messages`, {
-    method: 'POST',
-    headers: { 'X-Member-Token': created.json.memberToken },
-    body: { text: 'Mujhe kal subah airport jana hai', kind: 'voice', sourceLang: 'hi' },
-  });
-  assert.ok(sent.json.message.translations.en.includes('airport'));
-  assert.ok(sent.json.message.translations.ur.includes('ہوائی'));
-});
-
-test('contacts are per-user with favourites', async () => {
-  const a = await req('/api/auth/signup', {
-    method: 'POST', body: { name: 'User A', identifier: 'a@example.com', password: 'secret1', language: 'hi' },
-  });
-  const b = await req('/api/auth/signup', {
-    method: 'POST', body: { name: 'User B', identifier: 'b@example.com', password: 'secret1', language: 'en' },
-  });
-  const added = await req('/api/contacts', {
-    method: 'POST', cookie: a.cookie,
-    body: { name: 'Maria', mobile: '1234567890', language: 'es', favourite: true },
-  });
-  assert.equal(added.status, 201);
-
-  const listA = await req('/api/contacts', { cookie: a.cookie });
-  assert.equal(listA.json.contacts.length, 1);
-  const listB = await req('/api/contacts', { cookie: b.cookie });
-  assert.equal(listB.json.contacts.length, 0);
-
-  const crossDelete = await req(`/api/contacts/${added.json.contact.id}`, {
-    method: 'DELETE', cookie: b.cookie,
-  });
-  assert.equal(crossDelete.status, 404);
-
-  const anon = await req('/api/contacts');
+test('auth: signup, duplicate, wrong password, login, logout, boundary', async () => {
+  const c = client();
+  const user = await signup(c);
+  assert.equal(user.name, 'Harshit'); assert.equal(user.mode, 'assisted');
+  const dup = await client()('/api/auth/signup', { method: 'POST', body: { name: 'X', identifier: '+91 98765 43210', password: 'secret1' } });
+  assert.equal(dup.status, 409);
+  const bad = await client()('/api/auth/login', { method: 'POST', body: { identifier: '9876543210', password: 'wrong-pass' } });
+  assert.equal(bad.status, 401);
+  const anon = await client()('/api/dashboard');
   assert.equal(anon.status, 401);
+  await c('/api/auth/logout', { method: 'POST', body: {} });
+  const afterLogout = await c('/api/me');
+  assert.equal(afterLogout.status, 401);
+  const login = await c('/api/auth/login', { method: 'POST', body: { identifier: '9876543210', password: 'secret1' } });
+  assert.equal(login.status, 200);
 });
 
-test('history consent gate and delete', async () => {
-  const u = await req('/api/auth/signup', {
-    method: 'POST', body: { name: 'Hist User', identifier: 'hist@example.com', password: 'secret1' },
-  });
-  const saved = await req('/api/history', {
-    method: 'POST', cookie: u.cookie,
-    body: {
-      title: 'Call ABC123', roomCode: 'ABC123', participants: ['Hist User', 'Maria'],
-      transcript: [{ name: 'Hist User', original: 'Namaste', translated: 'Hola', sourceLang: 'hi' }],
-    },
-  });
-  assert.equal(saved.status, 201);
-  assert.equal(saved.json.saved, true);
+test('agent commands: task, reminder kal 5 baje, expense, memory, plan, complete', async () => {
+  const c = client(); await signup(c, '9000000001');
+  const ask = async (text) => (await c('/api/agent', { method: 'POST', body: { text } })).data;
 
-  await req('/api/profile', { method: 'PUT', cookie: u.cookie, body: { historyConsent: false } });
-  const blocked = await req('/api/history', {
-    method: 'POST', cookie: u.cookie,
-    body: { title: 'Should not save', transcript: [] },
-  });
-  assert.equal(blocked.json.saved, false);
-
-  const list = await req('/api/history', { cookie: u.cookie });
-  assert.equal(list.json.history.length, 1);
-  assert.equal(list.json.consent, false);
-
-  const del = await req(`/api/history/${saved.json.entry.id}`, {
-    method: 'DELETE', cookie: u.cookie,
-  });
-  assert.equal(del.status, 200);
-  const afterDel = await req('/api/history', { cookie: u.cookie });
-  assert.equal(afterDel.json.history.length, 0);
+  let r = await ask('task add karo report bhejna');
+  assert.equal(r.intent, 'addTask'); assert.match(r.reply, /report bhejna/);
+  r = await ask('kal 5 baje meeting ka reminder lagao');
+  assert.equal(r.intent, 'addReminder');
+  const rems = (await c('/api/data/reminders')).data.items;
+  assert.equal(rems.length, 1);
+  const due = new Date(rems[0].dueAt);
+  assert.equal(due.getHours(), 17);
+  assert.ok(due.getTime() > Date.now());
+  r = await ask('500 kharcha add karo petrol');
+  assert.equal(r.intent, 'addExpense'); assert.match(r.reply, /₹500/);
+  r = await ask('2000 income add karo customer se');
+  assert.equal(r.intent, 'addExpense');
+  r = await ask('expense report');
+  assert.match(r.reply, /Munafa: ₹1,500/);
+  r = await ask('yaad rakho mera shop 9 baje khulta hai');
+  assert.equal(r.intent, 'addMemory');
+  r = await ask('kya yaad hai');
+  assert.match(r.reply, /shop 9 baje/);
+  r = await ask('kal ka plan banao');
+  assert.equal(r.intent, 'dailyPlan'); assert.match(r.reply, /report bhejna/);
+  r = await ask('report bhejna complete');
+  assert.equal(r.intent, 'completeTask');
+  const tasks = (await c('/api/data/tasks')).data.items;
+  assert.equal(tasks[0].status, 'completed');
+  r = await ask('YouTube par lofi music search karo');
+  assert.equal(r.intent, 'openApp'); assert.match(r.actionLink.url, /youtube\.com\/results/);
+  r = await ask('draft email to Rahul: payment ke baare me');
+  assert.equal(r.intent, 'draft'); assert.equal(r.needsApproval, true);
+  r = await ask('Bharat ki rajdhani kya hai?');
+  assert.equal(r.source, 'Mock free AI');
 });
 
-test('feedback, plans and integrations are honest', async () => {
-  const fb = await req('/api/feedback', {
-    method: 'POST', body: { rating: 'up', original: 'Namaste', translated: 'Hola' },
-  });
-  assert.equal(fb.status, 201);
-  const badFb = await req('/api/feedback', { method: 'POST', body: { rating: 'meh' } });
-  assert.equal(badFb.status, 400);
-
-  const plans = await req('/api/plans');
-  assert.equal(plans.json.paymentsLive, false);
-  assert.equal(plans.json.plans.length, 3);
-
-  const integrations = await req('/api/integrations');
-  const otp = integrations.json.integrations.find((i) => i.id === 'otp');
-  assert.equal(otp.live, false);
+test('agent honest fallback when AI unavailable', async () => {
+  const db = new MemoryAdapter(); await db.init();
+  const srv = createApp({ db, env: { NODE_ENV: 'test' }, aiAsk: async () => { throw new Error('busy'); } });
+  await new Promise((r) => srv.listen(0, r));
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  let cookie = '';
+  const call = async (path, body) => {
+    const res = await fetch(b + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body) });
+    const set = res.headers.get('set-cookie'); if (set) cookie = set.split(';')[0];
+    return res.json();
+  };
+  await call('/api/auth/signup', { name: 'A', identifier: '9000000002', password: 'secret1' });
+  const r = await call('/api/agent', { text: 'quantum physics samjhao' });
+  assert.equal(r.aiUnavailable, true);
+  assert.match(r.reply, /busy|nahi de paya/);
+  srv.close();
 });
 
-test('static shell, manifest and service worker', async () => {
-  const home = await fetch(`${base}/`);
-  assert.equal(home.status, 200);
-  const html = await home.text();
-  assert.ok(html.includes('VoiceBridge'));
-  assert.ok(html.includes('manifest.webmanifest'));
+test('business totals, invoice, customers isolation', async () => {
+  const c1 = client(); await signup(c1, '9000000003');
+  const c2 = client(); await signup(c2, '9000000004');
+  await c1('/api/data/expenses', { method: 'POST', body: { kind: 'income', amount: 10000, note: 'Sales', date: new Date().toISOString() } });
+  await c1('/api/data/expenses', { method: 'POST', body: { kind: 'expense', amount: 3500, note: 'Rent', date: new Date().toISOString() } });
+  const dash = (await c1('/api/dashboard')).data;
+  assert.equal(dash.business.monthProfit, 6500);
+  const inv = await c1('/api/business/invoice', {
+    method: 'POST',
+    body: { customer: 'Rahul', taxPercent: 18, items: [{ name: 'Service', qty: 2, rate: 500 }, { name: 'Item', qty: 1, rate: 1000 }] },
+  });
+  assert.equal(inv.status, 201);
+  assert.equal(inv.data.invoice.subtotal, 2000);
+  assert.equal(inv.data.invoice.total, 2360);
+  // isolation: c2 sees none of c1 data, cannot delete c1 record
+  const c1Tasks = await c1('/api/data/tasks', { method: 'POST', body: { title: 'Secret task' } });
+  assert.equal((await c2('/api/data/tasks')).data.items.length, 0);
+  const del = await c2(`/api/data/tasks/${c1Tasks.data.item.id}`, { method: 'DELETE' });
+  assert.equal(del.status, 404);
+});
 
-  const manifest = await fetch(`${base}/manifest.webmanifest`);
-  assert.equal(manifest.status, 200);
-  const manifestJson = await manifest.json();
-  assert.equal(manifestJson.name, 'VoiceBridge AI');
-  assert.equal(manifestJson.display, 'standalone');
+test('file analyse: summary + csv totals; memory guards', async () => {
+  const c = client(); await signup(c, '9000000005');
+  const long = 'Library me students padhai karte hain. Fees har mahine aati hai. '
+    + 'Seats full rehti hain aur students khush hain. Fees se kharcha nikalta hai. '.repeat(3);
+  const r = await c('/api/files/analyse', { method: 'POST', body: { name: 'notes.txt', text: long } });
+  assert.equal(r.status, 200); assert.ok(r.data.summary.words > 20); assert.ok(r.data.summary.summary.length > 10);
+  const csv = await c('/api/files/analyse', { method: 'POST', body: { name: 'sales.csv', text: 'item,amount\nPen,100\nBook,250\nBag,650' } });
+  assert.equal(csv.data.csv.totals.amount, 1000);
+  assert.equal(csv.data.csv.rowCount, 3);
+  const badMem = await c('/api/data/memories', { method: 'POST', body: { text: 'mera password 1234 hai' } });
+  assert.equal(badMem.status, 400);
+  await c('/api/me', { method: 'PUT', body: { memoryPaused: true } });
+  const paused = await c('/api/data/memories', { method: 'POST', body: { text: 'kuch yaad rakho' } });
+  assert.equal(paused.status, 409);
+  const exp = await c('/api/memory/export');
+  assert.equal(exp.status, 200); assert.ok(Array.isArray(exp.data.memories));
+});
 
-  const sw = await fetch(`${base}/sw.js`);
-  assert.equal(sw.status, 200);
-  const swText = await sw.text();
-  assert.ok(swText.includes("/api/"));
+test('parser units: when, amount, summarise, invoice', () => {
+  const now = new Date('2027-01-01T10:00:00');
+  const when = agent.parseWhen('kal shaam 5 baje', now);
+  assert.equal(when.getDate(), 2); assert.equal(when.getHours(), 17);
+  assert.equal(agent.parseAmount('2 hazaar kharcha'), 2000);
+  assert.equal(agent.parseAmount('₹1,500'), 1500);
+  assert.equal(agent.parseCommand('remind me tomorrow 9am to call Rahul').intent, 'addReminder');
+  assert.equal(agent.invoiceTotals([{ name: 'A', qty: 3, rate: 100 }], 10).total, 330);
 });

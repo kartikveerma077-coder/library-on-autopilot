@@ -8,11 +8,11 @@ const path = require('node:path');
 //   put(collection, id, data)  -> data   (upsert)
 //   del(collection, id)        -> boolean
 //   list(collection)           -> [data, ...]
-// Collections: users, sessions, rooms, members, messages,
-//              contacts, history, feedback, tcache
+// Collections: users, sessions, tasks, reminders, expenses,
+//              memories, automations, contacts, customers, docs, activity, chats
 //
 // Production: Postgres (DATABASE_URL, e.g. Neon) — one table
-// vb_records(collection, id, data jsonb).
+// nova_records(collection, id, data jsonb).
 // Local dev without DATABASE_URL: JSON file.
 // Tests: in-memory adapter.
 
@@ -92,7 +92,7 @@ class PostgresAdapter {
   }
   async init() {
     await this.pool.query(`
-      CREATE TABLE IF NOT EXISTS vb_records (
+      CREATE TABLE IF NOT EXISTS nova_records (
         collection text NOT NULL,
         id text NOT NULL,
         data jsonb NOT NULL,
@@ -100,19 +100,19 @@ class PostgresAdapter {
         PRIMARY KEY (collection, id)
       )`);
     await this.pool.query(
-      'CREATE INDEX IF NOT EXISTS vb_records_collection_idx ON vb_records (collection)'
+      'CREATE INDEX IF NOT EXISTS nova_records_collection_idx ON nova_records (collection)'
     );
   }
   async get(collection, id) {
     const { rows } = await this.pool.query(
-      'SELECT data FROM vb_records WHERE collection = $1 AND id = $2',
+      'SELECT data FROM nova_records WHERE collection = $1 AND id = $2',
       [collection, id]
     );
     return rows.length ? rows[0].data : null;
   }
   async put(collection, id, data) {
     await this.pool.query(
-      `INSERT INTO vb_records (collection, id, data, updated_at)
+      `INSERT INTO nova_records (collection, id, data, updated_at)
        VALUES ($1, $2, $3::jsonb, now())
        ON CONFLICT (collection, id)
        DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
@@ -122,14 +122,14 @@ class PostgresAdapter {
   }
   async del(collection, id) {
     const { rowCount } = await this.pool.query(
-      'DELETE FROM vb_records WHERE collection = $1 AND id = $2',
+      'DELETE FROM nova_records WHERE collection = $1 AND id = $2',
       [collection, id]
     );
     return rowCount > 0;
   }
   async list(collection) {
     const { rows } = await this.pool.query(
-      'SELECT data FROM vb_records WHERE collection = $1',
+      'SELECT data FROM nova_records WHERE collection = $1',
       [collection]
     );
     return rows.map((r) => r.data);
