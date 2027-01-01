@@ -1,5 +1,5 @@
 'use strict';
-const { createApp } = require('./src/app');
+const { createApp } = require('./src/server-app');
 const { createAdapterFromEnv } = require('./src/db');
 async function main() {
   const db = createAdapterFromEnv(process.env);

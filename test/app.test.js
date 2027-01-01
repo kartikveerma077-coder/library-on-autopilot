@@ -1,7 +1,7 @@
 'use strict';
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
-const { createApp } = require('../src/app');
+const { createApp } = require('../src/server-app');
 const { MemoryAdapter } = require('../src/db');
 const agent = require('../src/agent');
 
