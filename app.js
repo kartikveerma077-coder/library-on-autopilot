@@ -1,3 +1,3 @@
 'use strict';
-// NOVA AI server entry is server.js / api/index.js. This file intentionally does nothing.
-module.exports = {};
+// Vercel Node preset entry: export the same handler as api/index.js.
+module.exports = require('./api/index');
